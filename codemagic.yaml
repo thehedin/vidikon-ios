@@ -1,10 +1,15 @@
 workflows:
   vidikon-ios:
     name: Vidikon iOS build and test
-    max_build_duration: 30
+    max_build_duration: 45
     instance_type: mac_mini_m2
     environment:
       xcode: latest
+      # GITHUB_TOKEN задаётся в Codemagic UI: Environment variables ->
+      # группа github_publish, переменная GITHUB_TOKEN (Secret).
+      # Без токена сборка проходит, но публикация в Releases пропускается.
+      groups:
+        - github_publish
     scripts:
       - name: Build and test on simulator
         script: |
@@ -52,6 +57,48 @@ workflows:
             -derivedDataPath build \
             -clonedSourcePackagesDirPath SourcePackages \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Archive device build (unsigned ipa)
+        script: |
+          set -euo pipefail
+          # Неподписанная сборка для реального iPhone (Sideloadly/AltStore):
+          # та же схема, что в GitHub Actions ipa-job. Выполняется только
+          # после успешных тестов — собирать ipa нетронутого кода нельзя.
+          xcodebuild archive \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Vidikon.xcarchive \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          mkdir -p Payload
+          cp -r build/Vidikon.xcarchive/Products/Applications/Vidikon.app Payload/
+          zip -qry Vidikon-unsigned.ipa Payload
+          rm -rf Payload
+      - name: Publish unsigned ipa to GitHub Releases
+        script: |
+          set -euo pipefail
+          if [ -z "${GITHUB_TOKEN:-}" ]; then
+            echo "GITHUB_TOKEN не задан: публикация пропущена, ipa остаётся в артефактах Codemagic"
+            exit 0
+          fi
+          command -v gh >/dev/null 2>&1 || brew install gh
+          REPO="thehedin/vidikon-ios"
+          TAG="latest"
+          SHA="${CM_COMMIT:-unknown}"
+          SHA="${SHA:0:7}"
+          # Один rolling-релиз «latest»: каждый успешный прогон заменяет его
+          # свежим ipa, ссылка для скачивания не меняется.
+          gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes >/dev/null 2>&1 || true
+          if ! gh release create "$TAG" \
+            --repo "$REPO" \
+            --target "${CM_COMMIT:-main}" \
+            --title "Vidikon — сборка ${CM_BUILD_NUMBER:-?} (${SHA})" \
+            --notes "Неподписанная сборка для реального iPhone: установите через Sideloadly или AltStore (см. Инструкция-проверка.txt). Коммит: ${SHA}." \
+            Vidikon-unsigned.ipa; then
+            gh release upload "$TAG" --repo "$REPO" --clobber Vidikon-unsigned.ipa
+          fi
     artifacts:
       - build/Build/Products/Debug-iphonesimulator/Vidikon.app
+      - Vidikon-unsigned.ipa
     publishing: {}
