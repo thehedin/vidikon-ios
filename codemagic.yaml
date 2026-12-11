@@ -94,7 +94,17 @@ workflows:
             --repo "$REPO" \
             --target "${CM_COMMIT:-main}" \
             --title "Vidikon — сборка ${BUILD_NUMBER:-?} (${SHA})" \
-            --notes "Неподписанная сборка для реального iPhone: установите через Sideloadly или AltStore (см. Инструкция-проверка.txt). Коммит: ${SHA}." \
+            --notes "**Видикон — личный кабинет для iPhone**
+
+Неподписанная сборка: устанавливается в обход App Store через Sideloadly
+или AltStore. Пошаговая инструкция —
+[Инструкция-проверка.txt](https://github.com/${REPO}/blob/main/dist/Инструкция-проверка.txt).
+
+- Сборка: ${BUILD_NUMBER:-?}
+- Коммит: ${SHA}
+
+Сборка живёт 7 дней с момента подписи, затем приложение нужно установить
+заново (данные сохраняются)." \
             Vidikon-unsigned.ipa; then
             gh release upload "$TAG" --repo "$REPO" --clobber Vidikon-unsigned.ipa
           fi
