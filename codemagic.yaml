@@ -66,6 +66,7 @@ workflows:
           xcodebuild archive \
             -project Vidikon.xcodeproj \
             -scheme Vidikon \
+            -configuration Release \
             -destination 'generic/platform=iOS' \
             -archivePath build/Vidikon.xcarchive \
             -derivedDataPath build \

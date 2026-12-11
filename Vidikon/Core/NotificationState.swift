@@ -25,7 +25,6 @@ enum NotificationKeys {
     static let lastBalanceCheck = "last_balance_check_at"
     static let balanceNotifiedCycle = "balance_notified_cycle"
     static let scheduleVersion = "schedule_version"
-    static let batteryRequestShown = "battery_request_shown"
     static let lastNewsCheck = "last_news_check_at"
     static let prefMaster = "pref_master"
     static let prefNews = "pref_news"
@@ -169,8 +168,9 @@ final class NotificationStateStore {
     }
 
     func clear() -> Bool {
-        let keys = defaults.dictionaryRepresentation().keys.filter { $0 != NotificationKeys.batteryRequestShown }
-        for key in keys { defaults.removeObject(forKey: key) }
+        for key in defaults.dictionaryRepresentation().keys {
+            defaults.removeObject(forKey: key)
+        }
         return defaults.synchronize()
     }
 
