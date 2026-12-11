@@ -1,0 +1,68 @@
+name: Vidikon
+options:
+  bundleIdPrefix: tv.vidikon
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+packages:
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup
+    exactVersion: 2.11.3
+targets:
+  Vidikon:
+    type: application
+    platform: iOS
+    sources:
+      - path: Vidikon
+    dependencies:
+      - package: SwiftSoup
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.vidikon.lk
+        PRODUCT_NAME: Vidikon
+        PRODUCT_MODULE_NAME: Vidikon
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Vidikon/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.9"
+    scheme:
+      testTargets:
+        - VidikonTests
+  VidikonTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: VidikonTests
+        excludes:
+          - Fixtures/**
+    resources:
+      - path: VidikonTests/Fixtures
+    dependencies:
+      - target: Vidikon
+      - package: SwiftSoup
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.vidikon.lk.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+schemes:
+  Vidikon:
+    build:
+      targets:
+        Vidikon: all
+        VidikonTests: [test]
+    test:
+      targets:
+        - VidikonTests

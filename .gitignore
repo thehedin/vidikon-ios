@@ -1,0 +1,8 @@
+Vidikon.xcodeproj/
+build/
+DerivedData/
+SourcePackages/
+.build/
+xcuserdata/
+*.xcresult
+.DS_Store

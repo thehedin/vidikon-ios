@@ -1,0 +1,784 @@
+import Foundation
+import SwiftSoup
+
+final class CabinetClient {
+    private let http = LimitedHTTP(requestTimeout: 45, resourceTimeout: 90)
+    private let cookies = MemoryCookieJar()
+    private let stateLock = NSLock()
+    private var pendingChanges: [String: PendingChange] = [:]
+    private var cachedDashboard: Dashboard?
+    private var agreementId: String?
+
+    func login(login: String, password: String) async throws -> LoginResult {
+        clearSession()
+        let start = try await fetch("/")
+        guard let csrf = csrfFrom(start.html) else {
+            return .failure(message: "Не удалось получить CSRF-токен кабинета")
+        }
+        if hasCaptcha(start.html) {
+            return .failure(message: "Кабинет запросил капчу — откройте сайт в браузере")
+        }
+        let response = try await submit(
+            "/api.php?r=site/login",
+            fields: [
+                ("LoginForm[login]", login),
+                ("LoginForm[password]", password),
+                ("YII_CSRF_TOKEN", csrf),
+                ("yt0", "Enter"),
+            ],
+            referer: CabinetEndpoint.baseURL + "/"
+        )
+        if looksLikeLogin(response) {
+            return .failure(message: messageFrom(response.html) ?? "Неверный логин или пароль")
+        }
+        if looksLikePasswordChange(response) {
+            let pending = parsePasswordForm(response.html, login: login, fallbackCsrf: csrf)
+                ?? fallbackPasswordForm(login: login, csrf: csrf)
+            guard let pending else {
+                return .failure(message: "Не удалось разобрать форму смены пароля")
+            }
+            let token = UUID().uuidString
+            stateLock.lock()
+            pendingChanges[token] = pending.1
+            stateLock.unlock()
+            return .passwordChangeRequired(pendingToken: token, form: pending.0)
+        }
+        do {
+            let dashboard = try await loadDashboard()
+            stateLock.lock()
+            cachedDashboard = dashboard
+            stateLock.unlock()
+            return .success(
+                token: UUID().uuidString,
+                balance: dashboard.balance,
+                accounts: dashboard.accounts
+            )
+        } catch is PasswordChangeRequiredError {
+            let form = try await passwordChangeForm()
+            let token = UUID().uuidString
+            stateLock.lock()
+            pendingChanges[token] = PendingChange(
+                login: login,
+                action: form.action,
+                csrf: form.csrf,
+                r: form.r,
+                submitName: form.submitName,
+                submitValue: form.submitValue
+            )
+            stateLock.unlock()
+            return .passwordChangeRequired(pendingToken: token, form: form)
+        } catch is SessionExpiredError {
+            return .failure(message: "Неверный логин или пароль")
+        }
+    }
+
+    func changePassword(
+        pendingToken: String,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ) async throws -> LoginResult {
+        stateLock.lock()
+        let pending = pendingChanges[pendingToken]
+        stateLock.unlock()
+        guard let pending else {
+            return .failure(message: "Нет активной сессии смены пароля")
+        }
+        if newPassword != confirmPassword {
+            return .failure(message: "Пароли не совпадают")
+        }
+        if newPassword.count < 6 {
+            return .failure(message: "Пароль не должен быть меньше 6 символов")
+        }
+        let response = try await submit(
+            pending.action,
+            fields: [
+                ("pass", currentPassword),
+                ("newpass", newPassword),
+                ("newpassconfirm", confirmPassword),
+                ("YII_CSRF_TOKEN", pending.csrf),
+                ("r", pending.r),
+                (pending.submitName, pending.submitValue),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=password/index"
+        )
+        if looksLikeLogin(response) {
+            let result = try await loginAfterPasswordChange(
+                loginName: pending.login,
+                newPassword: newPassword,
+                currentPassword: currentPassword
+            )
+            restorePendingOnFailure(result, token: pendingToken, pending: pending)
+            return result
+        }
+        let stillOnForm = Soup.parse(response.html)?
+            .getElementsByAttributeValueOrEmpty("name", "newpass")
+            .isEmpty == false
+        if stillOnForm {
+            if let refreshed = parsePasswordForm(
+                response.html,
+                login: pending.login,
+                fallbackCsrf: csrfFrom(response.html) ?? pending.csrf
+            )?.1 {
+                stateLock.lock()
+                pendingChanges[pendingToken] = refreshed
+                stateLock.unlock()
+            }
+            return .failure(
+                message: messageFrom(response.html) ?? errorText(response.html) ?? "Не удалось сменить пароль"
+            )
+        }
+        let result = try await loginAfterPasswordChange(
+            loginName: pending.login,
+            newPassword: newPassword,
+            currentPassword: currentPassword
+        )
+        restorePendingOnFailure(result, token: pendingToken, pending: pending)
+        return result
+    }
+
+    func passwordChangeForm() async throws -> PasswordChangeForm {
+        let page = try await fetch("/api.php?r=password")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        let csrf = csrfFrom(page.html)
+        if let form = parsePasswordForm(page.html, login: "", fallbackCsrf: csrf)?.0 {
+            return form
+        }
+        if let form = fallbackPasswordForm(login: "", csrf: csrf)?.0 {
+            return form
+        }
+        throw CabinetFailure(message: "Не удалось разобрать форму смены пароля")
+    }
+
+    func continueWithCurrentPassword() async throws -> LoginResult {
+        do {
+            let board = try await dashboard()
+            return .success(token: UUID().uuidString, balance: board.balance, accounts: board.accounts)
+        } catch is PasswordChangeRequiredError {
+            return .failure(message: "Кабинет всё ещё требует смены пароля")
+        } catch is SessionExpiredError {
+            return .failure(message: "Сессия кабинета истекла")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .failure(message: cabinetMessage(error, fallback: "Не удалось продолжить без смены пароля"))
+        }
+    }
+
+    func changePasswordInSession(
+        form: PasswordChangeForm,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        loginName: String
+    ) async throws -> PasswordChangeResult {
+        if newPassword != confirmPassword {
+            return .failure(message: "Пароли не совпадают")
+        }
+        if newPassword.count < 6 {
+            return .failure(message: "Пароль не должен быть меньше 6 символов")
+        }
+        let response = try await submit(
+            form.action,
+            fields: [
+                ("pass", currentPassword),
+                ("newpass", newPassword),
+                ("newpassconfirm", confirmPassword),
+                ("YII_CSRF_TOKEN", form.csrf),
+                ("r", form.r),
+                (form.submitName, form.submitValue),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=password/index"
+        )
+        if looksLikeLogin(response) {
+            return try await loginAfterPasswordChange(
+                loginName: loginName,
+                newPassword: newPassword,
+                currentPassword: currentPassword
+            ).asPasswordChange()
+        }
+        let stillOnForm = Soup.parse(response.html)?
+            .getElementsByAttributeValueOrEmpty("name", "newpass")
+            .isEmpty == false
+        if stillOnForm {
+            let detail = messageFrom(response.html) ?? errorText(response.html)
+            let refreshed = parsePasswordForm(
+                response.html,
+                login: loginName,
+                fallbackCsrf: csrfFrom(response.html) ?? form.csrf
+            )?.0
+            return .failure(message: detail ?? "Не удалось сменить пароль", form: refreshed)
+        }
+        stateLock.lock()
+        cachedDashboard = nil
+        stateLock.unlock()
+        return try await loginAfterPasswordChange(
+            loginName: loginName,
+            newPassword: newPassword,
+            currentPassword: currentPassword
+        ).asPasswordChange()
+    }
+
+    func dashboard() async throws -> Dashboard {
+        stateLock.lock()
+        let cached = cachedDashboard
+        stateLock.unlock()
+        if let cached { return cached }
+        let loaded = try await loadDashboard()
+        stateLock.lock()
+        cachedDashboard = loaded
+        stateLock.unlock()
+        return loaded
+    }
+
+    func payments(from: String? = nil, to: String? = nil) async throws -> PaymentsResponse {
+        let history = try await fetch(historyURL("/api.php?r=payment/history", from: from, to: to))
+        if looksLikeLogin(history) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(history)
+        let promised = try await fetch(historyURL("/api.php?r=payment/promisedhistory", from: from, to: to))
+        if looksLikeLogin(promised) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(promised)
+        let items = parsePayments(history.html)
+        let promisedItems = parsePayments(promised.html)
+        if items.isEmpty, let message = errorText(history.html) {
+            throw CabinetFailure(message: message)
+        }
+        if promisedItems.isEmpty, let message = errorText(promised.html) {
+            throw CabinetFailure(message: message)
+        }
+        return PaymentsResponse(items: items, promised: promisedItems)
+    }
+
+    func paymentForm() async throws -> PaymentFormInfo {
+        let page = try await fetch("/api.php?r=payment/pay")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if let form = parsePaymentForm(page.html) { return form }
+        throw CabinetFailure(message: errorText(page.html) ?? "Не удалось загрузить форму оплаты")
+    }
+
+    func promisedPayment() async throws -> PromisedPaymentInfo {
+        let agrmid = try await currentAgreementId()
+        let url = try queryURL(
+            "/api.php?r=payment/promised",
+            items: [
+                URLQueryItem(name: "step", value: "1"),
+                URLQueryItem(name: "params[1][agrmid]", value: agrmid),
+            ]
+        )
+        let page = try await fetch(url.absoluteString)
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if let info = parsePromisedInfo(page.html) { return info }
+        throw CabinetFailure(message: promisedErrorMessage(page.html))
+    }
+
+    func submitPayment(sum: String, email: String) async throws -> String {
+        guard let amount = cabinetAmount(sum) else {
+            throw CabinetFailure(message: "Неверная сумма платежа")
+        }
+        let receiptEmail = try receiptEmailOrThrow(email)
+        let form = try await paymentForm()
+        guard let csrf = form.csrf else {
+            throw CabinetFailure(message: "Не удалось получить CSRF-токен оплаты")
+        }
+        guard let agrmid = form.agrmid else {
+            throw CabinetFailure(message: "Не удалось определить договор")
+        }
+        let page = try await submit(
+            "/api.php?r=payment/paymaster",
+            fields: [
+                ("params[2][sum]", amount),
+                ("params[2][agrmid]", agrmid),
+                ("step", "2"),
+                ("YII_CSRF_TOKEN", csrf),
+                ("email", receiptEmail),
+                ("mobile", ""),
+                ("yt0", "Оплатить"),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=payment/pay",
+            gateway: true
+        )
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if let finalURL = URL(string: page.url),
+           let scheme = finalURL.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           finalURL.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
+            stateLock.lock()
+            cachedDashboard = nil
+            stateLock.unlock()
+            return page.url
+        }
+        if let rejection = paymentRejection(page.html) {
+            throw CabinetFailure(message: rejection)
+        }
+        throw CabinetFailure(message: errorText(page.html) ?? "Кабинет не перенаправил на платёжный шлюз")
+    }
+
+    func submitPromisedPayment(info: PromisedPaymentInfo, sum: String) async throws -> String {
+        let amount = try validatePromisedAmount(sum, info: info)
+        guard let csrf = info.csrf else {
+            throw CabinetFailure(message: "Не удалось получить CSRF-токен платежа")
+        }
+        guard let agrmid = info.agrmid else {
+            throw CabinetFailure(message: "Не удалось определить договор")
+        }
+        let page = try await submit(
+            "/api.php?r=payment/promised",
+            fields: [
+                ("params[2][sum]", amount),
+                ("params[1][agrmid]", agrmid),
+                ("step", "2"),
+                ("YII_CSRF_TOKEN", csrf),
+                ("yt0", "Оплатить"),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=payment/promised"
+        )
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if promisedPaymentSucceeded(page.html, url: page.url) {
+            stateLock.lock()
+            cachedDashboard = nil
+            stateLock.unlock()
+            return promisedPaymentSuccessMessage
+        }
+        throw CabinetFailure(message: errorText(page.html) ?? "Не удалось провести обещанный платеж")
+    }
+
+    func profile() async throws -> ProfileInfo {
+        let page = try await fetch("/api.php?r=profile/index")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let info = parseProfile(page.html)
+        if info.fio == nil && info.phone == nil && info.address == nil && info.addressDetail == nil {
+            throw CabinetFailure(message: errorText(page.html) ?? "Кабинет вернул пустую страницу профиля")
+        }
+        return info
+    }
+
+    func voluntaryBlockForm() async throws -> VoluntaryBlockForm {
+        let agrmid = try await currentAgreementId()
+        let base = try queryURL(
+            "/api.php?r=invoice/voluntary",
+            items: [
+                URLQueryItem(name: "step", value: "1"),
+                URLQueryItem(name: "params[1][agrmid]", value: agrmid),
+            ]
+        )
+        var page = try await fetch(base.absoluteString)
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let selected = Soup.parse(page.html)?.first("#params_1_vgid")?.attrText("value")
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if selected.isEmpty || selected == "0" {
+            let options = Soup.parse(page.html)?.sel("#locationvg_id option") ?? []
+            let first = options.compactMap { option -> String? in
+                let value = option.attrText("value").trimmingCharacters(in: .whitespacesAndNewlines)
+                return (value.isEmpty || value == "0") ? nil : value
+            }.first
+            guard let first else {
+                throw CabinetFailure(message: "Добровольная блокировка недоступна для этого аккаунта")
+            }
+            var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+            var items = components?.queryItems ?? []
+            items.append(URLQueryItem(name: "params[1][vgid]", value: first))
+            components?.queryItems = items
+            guard let next = components?.url else {
+                throw CabinetFailure(message: "Добровольная блокировка недоступна для этого аккаунта")
+            }
+            page = try await fetch(next.absoluteString)
+            if looksLikeLogin(page) { throw SessionExpiredError() }
+            try ensureNotPasswordChange(page)
+        }
+        if let form = parseVoluntaryBlockForm(page.html) { return form }
+        throw CabinetFailure(message: "Добровольная блокировка недоступна для этого аккаунта")
+    }
+
+    func submitVoluntaryBlock(
+        form: VoluntaryBlockForm,
+        startDate: String,
+        endDate: String,
+        duration: Int
+    ) async throws -> VoluntaryBlockResult {
+        guard let csrf = form.csrf else {
+            return .failure(message: "Не удалось получить CSRF-токен")
+        }
+        guard let agrmid = form.agrmid else {
+            return .failure(message: "Не удалось определить договор")
+        }
+        guard let vgid = form.vgid else {
+            return .failure(message: "Не удалось определить учётную запись")
+        }
+        let referer = try queryURL(
+            "/api.php?r=invoice/voluntary",
+            items: [
+                URLQueryItem(name: "step", value: "1"),
+                URLQueryItem(name: "params[1][agrmid]", value: agrmid),
+            ]
+        )
+        let page = try await submit(
+            "/api.php?r=invoice/voluntary",
+            fields: [
+                ("params[2][dtfrom]", startDate),
+                ("params[2][duration]", String(duration)),
+                ("params[2][dtto]", endDate),
+                ("yt0", "Назначить блокировку"),
+                ("YII_CSRF_TOKEN", csrf),
+                ("step", "2"),
+                ("params[1][vgid]", vgid),
+                ("params[1][agrmid]", agrmid),
+            ],
+            referer: referer.absoluteString
+        )
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if let preview = parseVoluntaryBlockPreview(page.html) {
+            return .needConfirm(preview)
+        }
+        return .failure(message: errorText(page.html) ?? "Не удалось подготовить блокировку")
+    }
+
+    func confirmVoluntaryBlock(_ preview: VoluntaryBlockPreview) async throws -> VoluntaryBlockResult {
+        guard let csrf = preview.csrf else {
+            return .failure(message: "Не удалось получить CSRF-токен")
+        }
+        guard let done = preview.done else {
+            return .failure(message: "Не удалось получить параметры подтверждения")
+        }
+        guard let from = preview.from, !from.isEmpty else {
+            return .failure(message: "Не удалось получить дату начала блокировки")
+        }
+        guard let to = preview.to, !to.isEmpty else {
+            return .failure(message: "Не удалось получить дату окончания блокировки")
+        }
+        guard let duration = preview.duration, !duration.isEmpty else {
+            return .failure(message: "Не удалось получить период блокировки")
+        }
+        guard let vgid = preview.vgid, !vgid.isEmpty else {
+            return .failure(message: "Не удалось определить учётную запись")
+        }
+        guard let agrmid = preview.agrmid, !agrmid.isEmpty else {
+            return .failure(message: "Не удалось определить договор")
+        }
+        let page = try await submit(
+            "/api.php?r=invoice/voluntary",
+            fields: [
+                ("YII_CSRF_TOKEN", csrf),
+                ("params[3][done]", done),
+                ("step", "3"),
+                ("params[2][dtfrom]", from),
+                ("params[2][duration]", duration),
+                ("params[2][dtto]", to),
+                ("params[1][vgid]", vgid),
+                ("params[1][agrmid]", agrmid),
+                ("yt0", "Подтвердить"),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=invoice/voluntary"
+        )
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        if parseVoluntaryBlockPreview(page.html) != nil {
+            return .failure(message: "Подтверждение не было принято кабинетом")
+        }
+        if let error = errorText(page.html) {
+            return .failure(message: error)
+        }
+        if let success = voluntaryBlockSuccessMessage(page.html) {
+            stateLock.lock()
+            cachedDashboard = nil
+            stateLock.unlock()
+            return .success(message: success)
+        }
+        return .failure(message: "Кабинет не подтвердил блокировку. Проверьте список запланированных блокировок")
+    }
+
+    func clearSession() {
+        cookies.removeAll()
+        stateLock.lock()
+        pendingChanges.removeAll()
+        cachedDashboard = nil
+        agreementId = nil
+        stateLock.unlock()
+    }
+
+    private func loginAfterPasswordChange(
+        loginName: String,
+        newPassword: String,
+        currentPassword: String?
+    ) async throws -> LoginResult {
+        let verified = try await attemptLogin(loginName, newPassword)
+        if case .success = verified { return verified }
+        if case .passwordChangeRequired = verified {
+            return .failure(
+                message: "Пароль изменён, но кабинет требует сменить его ещё раз. Войдите с новым паролем.",
+                passwordChanged: true
+            )
+        }
+        let newPasswordError: String
+        if case .failure(let message, _) = verified {
+            newPasswordError = message
+        } else {
+            newPasswordError = "нет связи с кабинетом"
+        }
+        if let currentPassword, !currentPassword.isEmpty, currentPassword != newPassword {
+            let oldPassword = try await attemptLogin(loginName, currentPassword)
+            if case .success = oldPassword {
+                return .failure(
+                    message: "Кабинет не принял новый пароль. Пароль не изменён: \(newPasswordError)",
+                    passwordChanged: false
+                )
+            }
+        }
+        return .failure(
+            message: "Не удалось подтвердить смену пароля: \(newPasswordError)",
+            passwordChanged: false
+        )
+    }
+
+    private func attemptLogin(_ loginName: String, _ password: String) async throws -> LoginResult {
+        do {
+            return try await login(login: loginName, password: password)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return .failure(message: cabinetMessage(error, fallback: "нет связи с кабинетом"))
+        }
+    }
+
+    private func restorePendingOnFailure(_ result: LoginResult, token: String, pending: PendingChange) {
+        if shouldRestorePendingChange(result) {
+            stateLock.lock()
+            pendingChanges[token] = pending
+            stateLock.unlock()
+        }
+    }
+
+    private func currentAgreementId() async throws -> String {
+        stateLock.lock()
+        let cached = agreementId
+        stateLock.unlock()
+        if let cached { return cached }
+        let page = try await fetch("/api.php?r=account/index")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let agrmid = parseAccountMeta(page.html).agrmid
+        stateLock.lock()
+        agreementId = agrmid
+        stateLock.unlock()
+        guard let agrmid else {
+            throw CabinetFailure(message: "Не удалось определить номер договора")
+        }
+        return agrmid
+    }
+
+    private func loadDashboard() async throws -> Dashboard {
+        let page = try await fetch("/api.php?r=account/index")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let dashboard = try await buildDashboard(page.html)
+        if dashboard.balance.balance == nil && dashboard.accounts.isEmpty {
+            throw CabinetFailure(message: "Кабинет вернул неожиданную страницу")
+        }
+        return dashboard
+    }
+
+    private func buildDashboard(_ indexHTML: String) async throws -> Dashboard {
+        let meta = parseAccountMeta(indexHTML)
+        if let agrmid = meta.agrmid {
+            stateLock.lock()
+            agreementId = agrmid
+            stateLock.unlock()
+        }
+        let accounts: [ServiceAccount]
+        if let url = meta.url, let crf = meta.crf, let agrmid = meta.agrmid {
+            let grid = try await submit(
+                url,
+                fields: [
+                    ("agrmid", agrmid),
+                    ("YII_CSRF_TOKEN", crf),
+                ],
+                referer: CabinetEndpoint.baseURL + "/api.php?r=account/index",
+                ajax: true
+            )
+            if looksLikeLogin(grid) { throw SessionExpiredError() }
+            try ensureNotPasswordChange(grid)
+            accounts = try parseVgroups(grid.html)
+        } else {
+            accounts = []
+        }
+        return Dashboard(balance: parseBalance(indexHTML), accounts: accounts)
+    }
+
+    private func fetch(_ path: String, referer: String? = nil, ajax: Bool = false) async throws -> CabinetPage {
+        try await exchange(path: path, method: "GET", body: nil, referer: referer, ajax: ajax, gateway: false)
+    }
+
+    private func submit(
+        _ path: String,
+        fields: [(String, String)],
+        referer: String? = nil,
+        ajax: Bool = false,
+        gateway: Bool = false
+    ) async throws -> CabinetPage {
+        try await exchange(
+            path: path,
+            method: "POST",
+            body: formBody(fields),
+            referer: referer,
+            ajax: ajax,
+            gateway: gateway
+        )
+    }
+
+    private func exchange(
+        path: String,
+        method: String,
+        body: Data?,
+        referer: String?,
+        ajax: Bool,
+        gateway: Bool
+    ) async throws -> CabinetPage {
+        guard var current = cabinetURL(path) else {
+            throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+        }
+        if !isCabinetURL(current) {
+            throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+        }
+        var verb = method
+        var payload = body
+        for _ in 0..<20 {
+            var headers = [
+                "User-Agent": CabinetEndpoint.userAgent,
+                "Accept-Language": CabinetEndpoint.acceptLanguage,
+            ]
+            if let referer { headers["Referer"] = referer }
+            if ajax { headers["X-Requested-With"] = "XMLHttpRequest" }
+            if verb == "POST" {
+                headers["Content-Type"] = "application/x-www-form-urlencoded; charset=utf-8"
+            }
+            if let cookie = cookies.header(for: current) {
+                headers["Cookie"] = cookie
+            }
+            let response = try await http.send(
+                url: current,
+                method: verb,
+                body: verb == "GET" ? nil : payload,
+                headers: headers,
+                maxBytes: CabinetEndpoint.maxBytes
+            )
+            let parsed = cookiesFrom(response: response.http, url: current)
+            cookies.store(parsed, for: current.host ?? "")
+            let code = response.http.statusCode
+            if (300..<400).contains(code) {
+                guard let target = resolveRedirect(
+                    location: response.http.value(forHTTPHeaderField: "Location"),
+                    base: current
+                ) else {
+                    throw httpError(code, html: decodeBody(response.data, response: response.http), url: current.absoluteString)
+                }
+                if !isCabinetURL(target) {
+                    if gateway, let scheme = target.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                        return CabinetPage(
+                            html: decodeBody(response.data, response: response.http),
+                            url: target.absoluteString
+                        )
+                    }
+                    throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+                }
+                if code == 307 || code == 308 {
+                    current = target
+                } else {
+                    verb = "GET"
+                    payload = nil
+                    current = target
+                }
+                continue
+            }
+            let html = decodeBody(response.data, response: response.http)
+            if !(200..<300).contains(code) {
+                throw httpError(code, html: html, url: response.url.absoluteString)
+            }
+            return CabinetPage(html: html, url: response.url.absoluteString)
+        }
+        throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+    }
+
+    private func httpError(_ code: Int, html: String, url: String) -> Error {
+        switch code {
+        case 401, 403:
+            let page = CabinetPage(html: html, url: url)
+            if looksLikeLogin(page) || looksLikePasswordChange(page) {
+                return SessionExpiredError()
+            }
+            return CabinetFailure(
+                message: "Кабинет отклонил запрос (HTTP \(code)). Обновите данные и попробуйте снова."
+            )
+        case 429:
+            return CabinetFailure(message: "Кабинет временно ограничил запросы (HTTP 429). Попробуйте позже.")
+        default:
+            return CabinetFailure(message: "Кабинет вернул ошибку HTTP \(code)")
+        }
+    }
+
+    private func ensureNotPasswordChange(_ page: CabinetPage) throws {
+        if looksLikePasswordChange(page) {
+            throw PasswordChangeRequiredError()
+        }
+    }
+
+    private func historyURL(_ path: String, from: String?, to: String?) -> String {
+        guard let from, let to,
+              !from.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            return path
+        }
+        let url = (try? queryURL(path, items: [
+            URLQueryItem(name: "step", value: "1"),
+            URLQueryItem(name: "params[1][agrmid]", value: "0"),
+            URLQueryItem(name: "params[1][dtfrom]", value: from),
+            URLQueryItem(name: "params[1][dtto]", value: to),
+            URLQueryItem(name: "yt0", value: "Показать"),
+        ]))?.absoluteString
+        return url ?? path
+    }
+
+    private func queryURL(_ path: String, items: [URLQueryItem]) throws -> URL {
+        guard let url = cabinetURL(path), var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+        }
+        var existing = components.queryItems ?? []
+        existing.append(contentsOf: items)
+        components.queryItems = existing
+        guard let built = components.url, isCabinetURL(built) else {
+            throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+        }
+        return built
+    }
+}
+
+private func cabinetMessage(_ error: Error, fallback: String) -> String {
+    if let failure = error as? CabinetFailure, !failure.message.isEmpty { return failure.message }
+    let text = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty ? fallback : text
+}
+
+private extension LoginResult {
+    func asPasswordChange() -> PasswordChangeResult {
+        switch self {
+        case .success:
+            return .changed(session: self)
+        case .failure(let message, let passwordChanged):
+            return .failure(message: message, passwordChanged: passwordChanged)
+        case .passwordChangeRequired:
+            return .failure(message: "Пароль изменён, но кабинет снова запросил его смену")
+        }
+    }
+}
+
+private extension Document {
+    func getElementsByAttributeValueOrEmpty(_ name: String, _ value: String) -> [Element] {
+        ((try? getElementsByAttributeValue(name, value))?.array()) ?? []
+    }
+}
