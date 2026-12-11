@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 enum VidikonPalette {
@@ -75,38 +76,41 @@ struct LockScreen: View {
     @State private var busy = false
     @State private var confirmWipe = false
     @State private var prompted = false
-
-    private var biometricReady: Bool { model.security.biometricEnabled }
+    @State private var biometricReady = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(VidikonPalette.primary)
-            Text("Видикон").font(.title2)
-            Text("Введите PIN-код для входа")
-            PinDots(filled: pin.count)
-            Text(message ?? " ").font(.footnote).foregroundStyle(VidikonPalette.error)
-            if busy { ProgressView() } else { Spacer().frame(height: 24) }
-            ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
-                HStack(spacing: 16) {
-                    ForEach(row, id: \.self) { digit in
-                        PinKey(title: digit, enabled: !busy) { append(digit) }
+        // При крупном шрифте кнопки и подписи не помещаются — экран прокручивается,
+        // как остальные (см. LockContent в Android-версии).
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(VidikonPalette.primary)
+                Text("Видикон").font(.title2)
+                Text("Введите PIN-код для входа")
+                PinDots(filled: pin.count)
+                Text(message ?? " ").font(.footnote).foregroundStyle(VidikonPalette.error)
+                if busy { ProgressView() } else { Spacer().frame(height: 24) }
+                ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
+                    HStack(spacing: 16) {
+                        ForEach(row, id: \.self) { digit in
+                            PinKey(title: digit, enabled: !busy) { append(digit) }
+                        }
                     }
                 }
+                HStack(spacing: 16) {
+                    Color.clear.frame(width: 72, height: 72)
+                    PinKey(title: "0", enabled: !busy) { append("0") }
+                    Button("Удалить") { if !pin.isEmpty { pin.removeLast() } }
+                        .frame(width: 72, height: 72)
+                        .disabled(busy || pin.isEmpty)
+                }
+                if biometricReady {
+                    Button("вход по Face ID") { Task { await tryBiometric() } }.disabled(busy)
+                }
+                Button("Забыли PIN-код?") { confirmWipe = true }.disabled(busy)
             }
-            HStack(spacing: 16) {
-                Color.clear.frame(width: 72, height: 72)
-                PinKey(title: "0", enabled: !busy) { append("0") }
-                Button("Удалить") { if !pin.isEmpty { pin.removeLast() } }
-                    .frame(width: 72, height: 72)
-                    .disabled(busy || pin.isEmpty)
-            }
-            if biometricReady {
-                Button("вход по Face ID") { Task { await tryBiometric() } }.disabled(busy)
-            }
-            Button("Забыли PIN-код?") { confirmWipe = true }.disabled(busy)
+            .padding(32)
+            .frame(maxWidth: .infinity)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(VidikonPalette.canvas)
         .confirmationDialog("Забыли PIN-код?", isPresented: $confirmWipe, titleVisibility: .visible) {
             Button("Удалить всё", role: .destructive) { model.wipeAll() }
@@ -114,7 +118,18 @@ struct LockScreen: View {
         } message: {
             Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
         }
-        .task {
+        .task(id: model.security) {
+            // Замок виден и до загрузки настроек безопасности: ждём их в
+            // task(id:) — он перезапускается, когда настройки доезжают.
+            // Проверяем биометрию в рантайме, как Android (canAuthenticate):
+            // настройка могла остаться включённой, а сканер — исчезнуть
+            // (биометрия снята в настройках устройства, сбой службы).
+            guard model.security.enabled || model.security.corrupted else { return }
+            let context = LAContext()
+            biometricReady = model.security.biometricEnabled
+                && context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+            // Биометрия — вход по умолчанию: запрос показываем сразу при
+            // появлении замка, один раз за показ экрана.
             guard biometricReady, !prompted else { return }
             prompted = true
             await tryBiometric()
@@ -149,15 +164,18 @@ struct CorruptedProtectionView: View {
     @State private var confirm = false
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(VidikonPalette.error)
-            Text("Не удалось прочитать защиту PIN-кодом").font(.title3).multilineTextAlignment(.center)
-            Text("Данные на устройстве недоступны без сброса. Сохранённые абоненты и пароли будут удалены.")
-                .multilineTextAlignment(.center)
-            Button("Сбросить данные") { confirm = true }
+        // При крупном шрифте текст не помещается — экран прокручивается.
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: "lock.fill").font(.system(size: 44)).foregroundStyle(VidikonPalette.error)
+                Text("Не удалось прочитать защиту PIN-кодом").font(.title3).multilineTextAlignment(.center)
+                Text("Данные на устройстве недоступны без сброса. Сохранённые абоненты и пароли будут удалены.")
+                    .multilineTextAlignment(.center)
+                Button("Сбросить данные") { confirm = true }
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(VidikonPalette.canvas)
         .confirmationDialog("Сбросить данные?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Удалить всё", role: .destructive) { model.wipeAll() }

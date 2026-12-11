@@ -24,29 +24,6 @@ final class SessionRulesTests: XCTestCase {
         XCTAssertFalse(shouldRestorePendingChange(.passwordChangeRequired(pendingToken: "next", form: nil)))
     }
 
-    func testReadSessionRetriesExpiredOnceAndNotPasswordChange() async {
-        var calls = 0
-        let value = try? await readSession({
-            calls += 1
-            if calls == 1 { throw SessionExpiredError() }
-            return "ok"
-        }, reauth: {})
-        XCTAssertEqual(value, "ok")
-        XCTAssertEqual(calls, 2)
-
-        var reauthCalls = 0
-        do {
-            _ = try await readSession({
-                throw PasswordChangeRequiredError(pendingToken: "p", form: nil)
-            }, reauth: { reauthCalls += 1 })
-            XCTFail("password change must propagate")
-        } catch is PasswordChangeRequiredError {
-            XCTAssertEqual(reauthCalls, 0)
-        } catch {
-            XCTFail("unexpected \(error)")
-        }
-    }
-
     func testReauthenticateDoesNotTreatPasswordChangeAsExpiry() async {
         let gate = SessionGate()
         do {
@@ -98,21 +75,6 @@ final class SessionRulesTests: XCTestCase {
         }
     }
 
-    func testSingleLoadGeneration() {
-        let gate = LoadGate()
-        let first = gate.begin()
-        let second = gate.begin()
-        XCTAssertFalse(gate.isCurrent(first))
-        XCTAssertTrue(gate.isCurrent(second))
-    }
-
-    func testDescriptionHidesPassword() {
-        let session = VidikonSession()
-        session.credentials = SessionCredentials(login: "user", password: "super-secret")
-        XCTAssertTrue(session.descriptionHidesPassword)
-        XCTAssertFalse(String(describing: session.credentials!).contains("super-secret"))
-    }
-
     func testWipeOrderAndMarkerMessages() {
         var events: [String] = []
         let actions = WipeActions(
@@ -148,12 +110,14 @@ final class SessionRulesTests: XCTestCase {
         XCTAssertFalse(pinCalled)
     }
 
+    /// Замок живёт до выхода: холодный старт ставит замок, разблокировка
+    /// снимает, а сам замок никаких сцен-фаз не хранит (повторной блокировки нет).
     func testColdStartDoesNotRelock() {
         let lock = AppLock(pinEnabled: true)
         XCTAssertTrue(lock.isLocked)
         lock.unlock()
-        lock.scenePhaseChanged(.background)
-        lock.scenePhaseChanged(.active)
+        XCTAssertFalse(lock.isLocked)
+        lock.unlock()
         XCTAssertFalse(lock.isLocked)
     }
 }

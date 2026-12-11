@@ -61,14 +61,6 @@ enum ProfileRules {
     }
 }
 
-struct SessionCredentials: Equatable, CustomStringConvertible, CustomDebugStringConvertible {
-    var login: String
-    var password: String
-
-    var description: String { "SessionCredentials(login=\(login), password=<hidden>)" }
-    var debugDescription: String { description }
-}
-
 struct PasswordChangeForm: Equatable {
     var action: String
     var csrf: String
