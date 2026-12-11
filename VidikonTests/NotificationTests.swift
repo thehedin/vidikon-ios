@@ -77,7 +77,6 @@ final class NotificationTests: XCTestCase {
         let snapshot: [String: NotificationValue] = [
             "seen_payments@profile-1": .stringSet(["id:9"]),
             "last_post_id": .int(10),
-            "battery_request_shown": .bool(true),
         ]
         XCTAssertNil(legacyMigrationPlan(snapshot: snapshot, profileId: "profile-1", legacyGlobalKeys: globalKeys))
         XCTAssertNil(legacyMigrationPlan(snapshot: [:], profileId: "profile-1", legacyGlobalKeys: globalKeys))
