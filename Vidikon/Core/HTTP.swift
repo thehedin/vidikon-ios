@@ -276,12 +276,13 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
 }
 
 func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
-    let charset = response.value(forHTTPHeaderField: "Content-Type")?
+    let charsetParameter = response.value(forHTTPHeaderField: "Content-Type")?
         .split(separator: ";")
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .first { $0.lowercased().hasPrefix("charset=") }
         .map { String($0.dropFirst("charset=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
-        .lowercased()
+    // Optional.map вернул String? — снимаю опционал до сравнения.
+    let charset = charsetParameter?.lowercased()
     if charset == "windows-1251" || charset == "cp1251" {
         return String(data: data, encoding: .windowsCP1251) ?? ""
     }
