@@ -8,7 +8,9 @@ enum HomeTab: String, CaseIterable, Identifiable {
         switch self {
         case .balance: return "Баланс"
         case .payments: return "Платежи"
-        case .services: return "Услуги"
+        // Большой заголовок над контентом (services_title), подпись
+        // вкладки ниже остаётся «Услуги».
+        case .services: return "Тарифы и услуги"
         case .news: return "Новости"
         case .pin: return "PIN-код"
         case .support: return "Помощь"

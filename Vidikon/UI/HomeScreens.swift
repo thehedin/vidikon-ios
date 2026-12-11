@@ -170,7 +170,14 @@ struct HomeView: View {
                     Spacer()
                     VStack {
                         if profile.id == model.state.activeProfileId {
-                            Text("Активный").font(.caption).foregroundStyle(VidikonPalette.primary)
+                            // Отметка активного абонента: галочка + подпись
+                            // (как в панели Android-версии).
+                            HStack(spacing: 4) {
+                                Image(systemName: "checkmark")
+                                    .font(.caption2)
+                                    .foregroundStyle(VidikonPalette.primary)
+                                Text("Активный").font(.caption).foregroundStyle(VidikonPalette.primary)
+                            }
                         }
                         Button("Удалить") { pendingRemoval = profile }.disabled(model.state.sessionBusy)
                     }
@@ -472,7 +479,12 @@ struct BalancePage: View {
 
     private var snapshotCaption: String {
         if updatedAt > 0 {
-            let formatted = DateFormatter.localizedString(from: Date(timeIntervalSince1970: TimeInterval(updatedAt) / 1000), dateStyle: .short, timeStyle: .short)
+            // Формат как в Android-версии: dd.MM.yyyy HH:mm (HH — 24-часовой).
+            // POSIX-локаль исключает AM/PM у пользователей с 12-часовым форматом.
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateFormat = "dd.MM.yyyy HH:mm"
+            let formatted = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(updatedAt) / 1000))
             return "Сохранённые данные от \(formatted). Баланс обновится после переключения."
         }
         return "Сохранённые данные. Баланс обновится после переключения."
