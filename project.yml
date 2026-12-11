@@ -47,8 +47,8 @@ targets:
       - path: VidikonTests
         excludes:
           - Fixtures/**
-    resources:
       - path: VidikonTests/Fixtures
+        buildPhase: resources
     dependencies:
       - target: Vidikon
       - package: SwiftSoup
