@@ -110,18 +110,21 @@ struct PaymentHistoryView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Период истории").font(.headline)
-                DatePicker("С", selection: $from, displayedComponents: .date)
-                DatePicker("По", selection: $to, displayedComponents: .date)
+                DatePicker("От", selection: $from, displayedComponents: .date)
+                DatePicker("До", selection: $to, displayedComponents: .date)
                 Button("Показать") {
-                    let start = CabinetUIState.isoDate(from)
-                    let end = CabinetUIState.isoDate(to)
-                    model.setPeriod(from: start, to: end)
+                    model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(!historyPeriodValid(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to)))
                 Text("История платежей").font(.headline)
                 if model.state.payments.isEmpty { Text("Платежей не найдено").font(.caption) }
                 ForEach(Array(model.state.payments.enumerated()), id: \.offset) { _, payment in
-                    Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                        Text(payment.status ?? "").font(.caption)
+                        if let method = payment.method { Text(method).font(.caption) }
+                    }
                 }
                 Text("История обещанных платежей").font(.headline)
                 if model.state.promisedPayments.isEmpty { Text("Обещанных платежей не найдено").font(.caption) }
@@ -330,7 +333,9 @@ struct VoluntaryBlockView: View {
                     }
                     .padding(12)
                     .background(VidikonPalette.card)
-                    DatePicker("Начало действия блокировки", selection: $start, displayedComponents: .date)
+                    // Кабинет принимает начало с завтрашнего дня и не позже
+                    // чем через 10 дней: те же границы у датапикера.
+                    DatePicker("Начало действия блокировки", selection: $start, in: voluntaryStartDateRange(), displayedComponents: .date)
                     HStack {
                         Text("Период блокировки (дней):")
                         Menu("\(days)") {
@@ -368,9 +373,14 @@ struct VoluntaryBlockView: View {
             }
         }
         .onAppear {
+            let range = voluntaryStartDateRange()
+            var proposed: Date?
             if let raw = model.state.voluntaryForm?.startDate, let millis = voluntaryStartDateMillis(raw) {
-                start = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+                proposed = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
             }
+            // Кабинет отдаёт свою дату начала; если она вне допустимых границ —
+            // клампим, чтобы не отправить заведомо неприемлемый день.
+            start = proposed.map { min(max($0, range.lowerBound), range.upperBound) } ?? range.lowerBound
         }
     }
 
@@ -414,7 +424,7 @@ struct PinSettingsView: View {
                 ))
                 .disabled(busy)
                 if settings.enabled && biometricAvailable {
-                    Toggle("Вход по Fingerprint", isOn: Binding(
+                    Toggle("Вход по Face ID", isOn: Binding(
                         get: { settings.biometricEnabled },
                         set: { enabled in
                             save { PinStore().setBiometricEnabled(enabled) }
@@ -485,9 +495,13 @@ struct PinSettingsView: View {
         case .disable, .change:
             if busy { return }
             busy = true
-            let ok = PinStore().verify(pin: current)
-            busy = false
-            if ok { onAuthenticated(item) } else { error = "Неверный PIN-код" }
+            let code = current
+            Task {
+                // PBKDF2 на 120 000 итераций не должен подвешивать UI.
+                let ok = await Task.detached { PinStore().verify(pin: code) }.value
+                busy = false
+                if ok { onAuthenticated(item) } else { error = "Неверный PIN-код" }
+            }
         case .wipe:
             dialog = nil
             model.wipeAll()
@@ -510,10 +524,13 @@ struct PinSettingsView: View {
     private func save(_ block: @escaping () -> Bool) {
         if busy { return }
         busy = true
-        let saved = block()
-        storageError = !saved
-        model.refreshSecurity()
-        busy = false
+        // Запись настройки и PBKDF2 при установке PIN — вне главного потока.
+        Task {
+            let saved = await Task.detached { block() }.value
+            storageError = !saved
+            model.refreshSecurity()
+            busy = false
+        }
     }
 
     private func digits(_ value: Binding<String>) -> Binding<String> {

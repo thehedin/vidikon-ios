@@ -35,6 +35,31 @@ final class DateTests: XCTestCase {
         XCTAssertFalse(voluntaryStartDateAllowed("не дата", today: today, calendar: calendar))
     }
 
+    func testHistoryPeriodGate() {
+        XCTAssertTrue(historyPeriodValid(from: "2026-01-01", to: "2026-03-01"))
+        XCTAssertTrue(historyPeriodValid(from: "2026-01-01", to: "2026-01-01"))
+        XCTAssertFalse(historyPeriodValid(from: "2026-03-01", to: "2026-01-01"))
+        XCTAssertFalse(historyPeriodValid(from: "2026-13-01", to: "2026-12-01"))
+        XCTAssertFalse(historyPeriodValid(from: "2026-02-30", to: "2026-12-01"))
+        XCTAssertFalse(historyPeriodValid(from: "01.01.2026", to: "2026-12-01"))
+        XCTAssertFalse(historyPeriodValid(from: "", to: ""))
+    }
+
+    func testStartDateRangeMatchesCabinetBounds() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let today = calendar.date(from: DateComponents(year: 2026, month: 12, day: 11))!
+        let range = voluntaryStartDateRange(today: today, calendar: calendar)
+        let millis: (String) -> Date = { raw in
+            Date(timeIntervalSince1970: TimeInterval(voluntaryStartDateMillis(raw)!) / 1000)
+        }
+        // «С завтрашнего дня по сегодня+10» — те же границы, что у allowed().
+        XCTAssertEqual(range.lowerBound, millis("12.12.2026"))
+        XCTAssertEqual(range.upperBound, millis("21.12.2026"))
+        XCTAssertFalse(range.contains(millis("11.12.2026")))
+        XCTAssertFalse(range.contains(millis("22.12.2026")))
+    }
+
     func testPluralDays() {
         XCTAssertEqual(pluralDays(1), "день")
         XCTAssertEqual(pluralDays(2), "дня")

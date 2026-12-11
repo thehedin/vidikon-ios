@@ -725,30 +725,30 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         state.voluntaryCompleted = false
     }
 
-    func switchProfile(id: String) {
-        if state.profileBusy { return }
+    /// Запуск переключения абонента. Возвращает false, если переключение
+    /// не началось (занято, профиль не найден или уже активен) — карусель
+    /// по этому признаку откатывается на фактическую страницу.
+    @discardableResult
+    func switchProfile(id: String) -> Bool {
+        if state.profileBusy { return false }
         if state.sessionBusy {
             state.profileMessage = "Дождитесь завершения текущей операции"
-            return
+            return false
         }
+        guard let stored = profiles.load() else {
+            state.profileMessage = "Не удалось прочитать сохранённые профили"
+            return false
+        }
+        guard let target = stored.profiles.first(where: { $0.id == id }) else {
+            return false
+        }
+        if target.id == stored.activeId, state.token != nil { return false }
         state.profileBusy = true
         state.profileMessage = nil
         Task {
-            guard let stored = profiles.load() else {
-                state.profileBusy = false
-                state.profileMessage = "Не удалось прочитать сохранённые профили"
-                return
-            }
-            guard let target = stored.profiles.first(where: { $0.id == id }) else {
-                state.profileBusy = false
-                return
-            }
-            if target.id == stored.activeId, state.token != nil {
-                state.profileBusy = false
-                return
-            }
             await startProfile(target, adding: false)
         }
+        return true
     }
 
     func addProfile(login: String, password: String) {
@@ -1080,11 +1080,14 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         do {
             return try await block(active)
         } catch is SessionExpiredError {
+            // Повторный вход выполняется только с сохранённой парой. Сетевой
+            // сбой доходит до UI как обычная ошибка — экран входа из-за плохой
+            // связи не открываем. Отказ кабинета по паре закрывает сессию.
             try await gate.reauthenticate(login: state.sessionLogin, password: state.sessionPassword) {
-                let outcome = (try? await active.login(
+                let outcome = try await active.login(
                     login: self.state.sessionLogin ?? "",
                     password: self.state.sessionPassword ?? ""
-                )) ?? .failure(message: "нет связи с кабинетом")
+                )
                 if case .passwordChangeRequired(let token, let form) = outcome {
                     self.state.pendingToken = token
                     self.state.passwordChangeForm = form
