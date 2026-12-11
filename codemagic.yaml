@@ -93,7 +93,7 @@ workflows:
           if ! gh release create "$TAG" \
             --repo "$REPO" \
             --target "${CM_COMMIT:-main}" \
-            --title "Vidikon — сборка ${CM_BUILD_NUMBER:-?} (${SHA})" \
+            --title "Vidikon — сборка ${BUILD_NUMBER:-?} (${SHA})" \
             --notes "Неподписанная сборка для реального iPhone: установите через Sideloadly или AltStore (см. Инструкция-проверка.txt). Коммит: ${SHA}." \
             Vidikon-unsigned.ipa; then
             gh release upload "$TAG" --repo "$REPO" --clobber Vidikon-unsigned.ipa
