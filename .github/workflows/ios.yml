@@ -137,3 +137,31 @@ jobs:
           name: Vidikon-iphonesimulator
           path: build/Build/Products/Debug-iphonesimulator/Vidikon.app
           if-no-files-found: error
+
+      - name: Archive device build (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Vidikon.xcarchive \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned ipa
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          cp -r build/Vidikon.xcarchive/Products/Applications/Vidikon.app Payload/
+          zip -qry Vidikon-unsigned.ipa Payload
+
+      - name: Upload device ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: vidikon-unsigned-ipa
+          path: Vidikon-unsigned.ipa
+          if-no-files-found: error
