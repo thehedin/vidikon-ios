@@ -1,6 +1,8 @@
 import Foundation
 import XCTest
 
+@testable import Vidikon
+
 enum Fixtures {
     static func html(_ name: String, file: StaticString = #filePath, line: UInt = #line) throws -> String {
         let bundle = Bundle(for: MoneyTests.self)
