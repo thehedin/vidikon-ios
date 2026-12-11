@@ -35,6 +35,29 @@ struct VidikonRoot: View {
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
         .onAppear { model.initialize() }
+        .task(id: model.pendingNotification?.id) {
+            guard let request = model.pendingNotification else { return }
+            // Тап по уведомлению: ждём снятия замка, завершения навязанной
+            // смены пароля, чтения профилей и окончания текущих операций.
+            while !Task.isCancelled {
+                let ready = !lock.isLocked
+                    && model.state.pendingToken == nil
+                    && model.state.profilesLoaded
+                    && !model.state.loading
+                    && !model.state.profileBusy
+                if ready { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            if let profileId = request.profileId {
+                // Неизвестный профиль — запрос просто игнорируется.
+                if model.state.savedProfiles.contains(where: { $0.id == profileId }) {
+                    model.switchProfile(id: profileId)
+                }
+            }
+            model.applyNotificationTab(request.tab)
+            model.consumeNotification()
+        }
         .onChange(of: model.security.enabled) { enabled in
             if !enabled && !model.security.corrupted { lock.unlock() }
         }

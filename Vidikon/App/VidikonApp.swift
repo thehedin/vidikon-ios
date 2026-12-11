@@ -1,10 +1,12 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct VidikonApp: App {
     private let lock: AppLock
     private let engine: NotificationEngine
     private let model: VidikonModel
+    private let router: NotificationRouter
 
     init() {
         if WipeState.isPending() {
@@ -18,6 +20,10 @@ struct VidikonApp: App {
             engine.scheduleIfNeeded()
         }
         model = VidikonModel()
+        router = NotificationRouter(model: model)
+        // Делегат нужен до первого показа уведомлений: willPresent (баннер
+        // в foreground) и didReceive (deep-link: вкладка + абонент).
+        UNUserNotificationCenter.current().delegate = router
     }
 
     var body: some Scene {

@@ -11,8 +11,12 @@ final class PinStore {
     func settings() -> SecuritySettings {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        guard let data = KeychainStore.read(service: Self.service, account: account) else {
-            return SecuritySettings()
+        // Сбой Keychain ≠ «PIN не задан»: fail-closed, иначе замок молча снялся бы.
+        let data: Data
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .found(let found): data = found
+        case .missing: return SecuritySettings()
+        case .failed: return SecuritySettings(corrupted: true)
         }
         guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else {
             return SecuritySettings(corrupted: true)
@@ -33,7 +37,11 @@ final class PinStore {
     func disable() -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        guard KeychainStore.read(service: Self.service, account: account) != nil else { return true }
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .missing: return true
+        case .failed: return false
+        case .found: break
+        }
         let record = PinRecord(enabled: false, kdf: "PBKDF2WithHmacSHA256", salt: "", hash: "", biometric: false)
         guard let data = try? JSONEncoder().encode(record) else { return false }
         return KeychainStore.write(service: Self.service, account: account, data: data)
@@ -42,9 +50,12 @@ final class PinStore {
     func verify(pin: String) -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        guard let data = KeychainStore.read(service: Self.service, account: account),
-              let record = try? JSONDecoder().decode(PinRecord.self, from: data)
-        else { return false }
+        let data: Data
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .found(let found): data = found
+        case .missing, .failed: return false
+        }
+        guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else { return false }
         if record.salt.isEmpty || record.hash.isEmpty {
             return !record.enabled
         }
@@ -59,9 +70,12 @@ final class PinStore {
     func setBiometricEnabled(_ enabled: Bool) -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        guard let data = KeychainStore.read(service: Self.service, account: account),
-              var record = try? JSONDecoder().decode(PinRecord.self, from: data)
-        else { return false }
+        let data: Data
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .found(let found): data = found
+        case .missing, .failed: return false
+        }
+        guard var record = try? JSONDecoder().decode(PinRecord.self, from: data) else { return false }
         record.biometric = enabled
         guard let encoded = try? JSONEncoder().encode(record) else { return false }
         return KeychainStore.write(service: Self.service, account: account, data: encoded)
@@ -87,12 +101,19 @@ final class PinStore {
             return SecRandomCopyBytes(kSecRandomDefault, saltLength, base)
         }
         guard generated == errSecSuccess, let hash = hash(pin: pin, salt: salt) else { return false }
+        // Смена/установка PIN не должна молча снимать «Вход по Face ID»:
+        // флаг наследуется от существующей записи, сбрасывает его только disable().
+        var biometric = false
+        if case .found(let existingData) = KeychainStore.readDetailed(service: Self.service, account: account),
+           let existing = try? JSONDecoder().decode(PinRecord.self, from: existingData) {
+            biometric = existing.biometric
+        }
         let record = PinRecord(
             enabled: enabled,
             kdf: "PBKDF2WithHmacSHA256",
             salt: salt.base64EncodedString(),
             hash: hash.base64EncodedString(),
-            biometric: false
+            biometric: biometric
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
         return KeychainStore.write(service: Self.service, account: account, data: data)
