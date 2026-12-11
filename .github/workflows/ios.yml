@@ -34,6 +34,47 @@ jobs:
           fi
           xcodebuild -version
 
+      - name: Install iOS platform and choose a simulator
+        run: |
+          set -euo pipefail
+          if ! xcodebuild -showsdks | grep -q iphonesimulator; then
+            xcodebuild -downloadPlatform iOS
+          fi
+          xcrun simctl list devices available
+          SIM_ID="$(python3 - <<'PY'
+          import json, subprocess
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
+          )
+          data = json.loads(raw)
+          preferred = []
+          fallback = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  if name == "iPhone 16":
+                      preferred.append(device["udid"])
+                  else:
+                      fallback.append(device["udid"])
+          if preferred:
+              print(preferred[0])
+          elif fallback:
+              print(fallback[0])
+          PY
+          )"
+          if [ -z "$SIM_ID" ]; then
+            echo "No available iPhone simulator after installing the iOS platform"
+            exit 1
+          fi
+          echo "Using simulator $SIM_ID"
+          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
+
       - name: Cache Swift packages
         uses: actions/cache@v4
         with:
@@ -56,20 +97,20 @@ jobs:
           xcodebuild build \
             -project Vidikon.xcodeproj \
             -scheme Vidikon \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "id=${SIM_ID}" \
             -derivedDataPath build \
             -clonedSourcePackagesDirPath SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=""
 
-      - name: Test on iPhone 16
+      - name: Test on iPhone simulator
         run: |
           set -euo pipefail
           xcodebuild test \
             -project Vidikon.xcodeproj \
             -scheme Vidikon \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination "id=${SIM_ID}" \
             -derivedDataPath build \
             -clonedSourcePackagesDirPath SourcePackages \
             CODE_SIGNING_ALLOWED=NO \
