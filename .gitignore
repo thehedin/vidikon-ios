@@ -6,3 +6,5 @@ SourcePackages/
 xcuserdata/
 *.xcresult
 .DS_Store
+
+probe/
