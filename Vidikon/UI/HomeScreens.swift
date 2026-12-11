@@ -586,7 +586,7 @@ struct SupportView: View {
 /// возвращается без перезагрузки. Уничтожение с очисткой данных — при выходе
 /// из кабинета (см. destroy), смена абонента — с очисткой и перезагрузкой.
 @MainActor
-final class SupportWebViewHost: ObservableObject, WKNavigationDelegate {
+final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate {
     @Published private(set) var canGoBack = false
     private var view: WKWebView?
     private var loadedProfileKey: String?
