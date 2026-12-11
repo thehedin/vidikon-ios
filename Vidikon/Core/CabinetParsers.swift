@@ -157,7 +157,7 @@ func parsePaymentForm(_ html: String) -> PaymentFormInfo? {
     let sum = doc.first("#params_2_sum")?.attrText("value")
         .trimmingCharacters(in: .whitespacesAndNewlines)
     let minMatch = html.firstGroup(#"minAmount\s*=\s*(\d+(?:[.,]\d+)?)"#)
-    let parsedMin = minMatch?.replacingOccurrences(of: ",", with: ".").flatMap(Double.init)
+    let parsedMin = minMatch.map { Double($0.replacingOccurrences(of: ",", with: ".")) } ?? nil
     return PaymentFormInfo(
         agreement: (selected?.isEmpty == false ? selected : nil) ?? agrmid,
         agrmid: agrmid,
@@ -188,7 +188,7 @@ func parsePromisedInfo(_ html: String) -> PromisedPaymentInfo? {
         minAmount: fieldValue(doc, "Минимальная сумма платежа"),
         maxAmount: fieldValue(doc, "Максимальная сумма платежа"),
         recommendedAmount: fieldValue(doc, "Рекомендуемый"),
-        fee: feeMatch?.replacingOccurrences(of: ",", with: ".").flatMap(Double.init)
+        fee: feeMatch.flatMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
     )
 }
 

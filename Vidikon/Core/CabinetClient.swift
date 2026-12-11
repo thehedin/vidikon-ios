@@ -723,7 +723,7 @@ final class CabinetClient {
 
     private func ensureNotPasswordChange(_ page: CabinetPage) throws {
         if looksLikePasswordChange(page) {
-            throw PasswordChangeRequiredError()
+            throw PasswordChangeRequiredError(pendingToken: "", form: nil)
         }
     }
 

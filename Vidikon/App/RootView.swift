@@ -12,7 +12,16 @@ struct RootView: View {
                 .foregroundStyle(.black)
         }
         .onChange(of: scenePhase) { phase in
-            lock.scenePhaseChanged(phase)
+            switch phase {
+            case .active:
+                lock.scenePhaseChanged(.active)
+            case .inactive:
+                lock.scenePhaseChanged(.inactive)
+            case .background:
+                lock.scenePhaseChanged(.background)
+            @unknown default:
+                break
+            }
         }
     }
 

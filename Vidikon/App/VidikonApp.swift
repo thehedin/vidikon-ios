@@ -7,14 +7,14 @@ struct VidikonApp: App {
     private let model: VidikonModel
 
     init() {
-        if WipeState.isPending {
+        if WipeState.isPending() {
             _ = WipeService().recoverIfNeeded()
         }
         let settings = PinStore().settings()
         lock = AppLock(pinEnabled: settings.enabled && settings.hasPin && !settings.corrupted)
         engine = NotificationEngine()
         engine.registerBackgroundTasks()
-        if !WipeState.isPending {
+        if !WipeState.isPending() {
             engine.scheduleIfNeeded()
         }
         model = VidikonModel()
