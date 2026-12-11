@@ -484,7 +484,7 @@ final class NotificationEngine {
             defer { VidikonLocks.notifications.unlock() }
             // Перепроверка под локом: пока баннер рисовался, мог начаться
             // выход или исчезнуть последний абонент — тогда состояние не пишем.
-            guard mayTouchState(nil) else { return }
+            guard mayTouchState(profileId: nil) else { return }
             self.markPostsSeen(posts)
             self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
         }
@@ -507,7 +507,7 @@ final class NotificationEngine {
             guard shown else { return }
             VidikonLocks.notifications.lock()
             defer { VidikonLocks.notifications.unlock() }
-            guard mayTouchState(nil) else { return }
+            guard mayTouchState(profileId: nil) else { return }
             self.markPostsSeen(posts)
         }
     }
@@ -578,7 +578,7 @@ final class NotificationEngine {
             defer { VidikonLocks.notifications.unlock() }
             // Перепроверка уже под локом: пока шли запросы, профиль могли
             // удалить или начать полный выход.
-            if mayTouchState(id) {
+            if mayTouchState(profileId: id) {
                 // Метка времени — при успешно полученных данных, независимо
                 // от того, удалось ли показать баннер (иначе кабинет
                 // перезаходился бы при каждом BG-запуске).
@@ -606,7 +606,7 @@ final class NotificationEngine {
             }
             VidikonLocks.notifications.lock()
             defer { VidikonLocks.notifications.unlock() }
-            guard mayTouchState(id) else { return }
+            guard mayTouchState(profileId: id) else { return }
             // Уведомление не показано — платежи не помечаем увиденными
             // и метку времени не ставим: попытка повторится в следующем запуске.
             if !shown { return }
