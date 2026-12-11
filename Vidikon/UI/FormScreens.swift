@@ -1,0 +1,547 @@
+import LocalAuthentication
+import SwiftUI
+import UserNotifications
+
+struct PaymentFormView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var sum = ""
+    @State private var email = ""
+
+    var body: some View {
+        let form = model.state.paymentForm
+        let minAmount = form?.minAmount ?? 10
+        let parsed = parseMoney(sum)
+        let emailTrimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let emailValid = isReceiptEmail(emailTrimmed)
+        let canPay = form?.agrmid?.isEmpty == false && parsed != nil && (parsed ?? 0) > 0 && (parsed ?? 0) >= minAmount && emailValid
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.state.paymentBusy && form == nil {
+                    Text("Загружаем форму оплаты…")
+                    ProgressView()
+                }
+                if form == nil, let message = model.state.paymentMessage, !model.state.paymentBusy {
+                    Text(message).foregroundStyle(VidikonPalette.error)
+                    Button("Повторить") { model.openPayment(suggested: model.state.paymentSuggestedSum) }
+                }
+                if let form {
+                    ReadOnlyRow(label: "Номер договора", value: form.agreement ?? "")
+                    Text("Минимальная сумма: \(amountInput(minAmount)) руб.").font(.caption)
+                    TextField("Сумма платежа", text: $sum).textFieldStyle(.roundedBorder).keyboardType(.decimalPad)
+                    TextField("Email для чека (обязательно)", text: $email)
+                        .textFieldStyle(.roundedBorder)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.emailAddress)
+                    if !email.isEmpty && !emailValid {
+                        Text("Введите корректный адрес электронной почты").font(.caption).foregroundStyle(VidikonPalette.error)
+                    }
+                    if let message = model.state.paymentMessage {
+                        Text(message).foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
+                    }
+                    Button(model.state.paymentBusy ? "Отправка…" : "Оплатить") {
+                        model.submitPayment(sum: sum, email: emailTrimmed) { url in model.openExternal(url) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canPay || model.state.paymentBusy)
+                }
+            }
+        }
+        .onAppear {
+            if sum.isEmpty { sum = model.state.paymentSuggestedSum ?? form?.sum ?? "" }
+        }
+    }
+}
+
+struct PromisedPaymentView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var sum = ""
+
+    var body: some View {
+        let info = model.state.promisedInfo
+        if info == nil {
+            VStack {
+                if let message = model.state.paymentMessage {
+                    Text(message)
+                        .foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
+                        .multilineTextAlignment(.center)
+                    if !model.state.paymentMessageSuccess && !model.state.paymentBusy {
+                        Button("Повторить") { model.openPromised() }
+                    }
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let info {
+            let min = parseMoney(info.minAmount)
+            let max = parseMoney(info.maxAmount)
+            let parsed = parseMoney(sum)
+            let canPay = parsed != nil && (parsed ?? 0) > 0 && (min == nil || (parsed ?? 0) >= (min ?? 0)) && (max == nil || (parsed ?? 0) <= (max ?? 0))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ReadOnlyRow(label: "Номер договора", value: info.agreement ?? "")
+                    ReadOnlyRow(label: "Срок действия платежа", value: info.validUntil ?? "")
+                    ReadOnlyRow(label: "Минимальная сумма платежа", value: info.minAmount ?? "")
+                    ReadOnlyRow(label: "Максимальная сумма платежа", value: info.maxAmount ?? "")
+                    if let fee = info.fee, fee > 0 {
+                        Text("За подключение обещанного платежа будет списана плата: \(String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), fee)) руб.")
+                            .font(.caption)
+                    }
+                    TextField("Сумма", text: $sum).textFieldStyle(.roundedBorder).keyboardType(.decimalPad)
+                    if let message = model.state.paymentMessage {
+                        Text(message).foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
+                    }
+                    Button(model.state.paymentBusy ? "Отправка…" : "Оплатить") { model.submitPromised(sum: sum) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canPay || model.state.paymentBusy || model.state.paymentMessageSuccess)
+                }
+            }
+            .onAppear { if sum.isEmpty { sum = info.recommendedAmount ?? "" } }
+        }
+    }
+}
+
+struct PaymentHistoryView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var from = Date()
+    @State private var to = Date()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Период истории").font(.headline)
+                DatePicker("С", selection: $from, displayedComponents: .date)
+                DatePicker("По", selection: $to, displayedComponents: .date)
+                Button("Показать") {
+                    let start = CabinetUIState.isoDate(from)
+                    let end = CabinetUIState.isoDate(to)
+                    model.setPeriod(from: start, to: end)
+                }
+                .buttonStyle(.borderedProminent)
+                Text("История платежей").font(.headline)
+                if model.state.payments.isEmpty { Text("Платежей не найдено").font(.caption) }
+                ForEach(Array(model.state.payments.enumerated()), id: \.offset) { _, payment in
+                    Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                }
+                Text("История обещанных платежей").font(.headline)
+                if model.state.promisedPayments.isEmpty { Text("Обещанных платежей не найдено").font(.caption) }
+                ForEach(Array(model.state.promisedPayments.enumerated()), id: \.offset) { _, payment in
+                    VStack(alignment: .leading) {
+                        Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                        if let until = payment.validUntil { Text("Действует до: \(until)").font(.caption) }
+                        if let fee = payment.fee { Text("Комиссия: \(fee)").font(.caption) }
+                        if let who = payment.operatorName { Text("Кто оформил: \(who)").font(.caption) }
+                        if let status = payment.status { Text("Статус: \(status)").font(.caption) }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            from = date(model.state.periodFrom) ?? from
+            to = date(model.state.periodTo) ?? to
+        }
+    }
+
+    private func date(_ iso: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: iso)
+    }
+}
+
+struct PasswordChangeView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var current = ""
+    @State private var newPassword = ""
+    @State private var confirm = ""
+    @State private var currentError: String?
+    @State private var newError: String?
+    @State private var confirmError: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.state.passwordChangeBusy && model.state.passwordChangeForm == nil { ProgressView() }
+                SecureField("Текущий пароль", text: $current).textFieldStyle(.roundedBorder)
+                if let currentError { Text(currentError).font(.caption).foregroundStyle(VidikonPalette.error) }
+                SecureField("Новый пароль", text: $newPassword).textFieldStyle(.roundedBorder)
+                if let newError { Text(newError).font(.caption).foregroundStyle(VidikonPalette.error) }
+                SecureField("Подтверждение пароля", text: $confirm).textFieldStyle(.roundedBorder)
+                if let confirmError { Text(confirmError).font(.caption).foregroundStyle(VidikonPalette.error) }
+                Button("Сменить") {
+                    currentError = nil
+                    newError = nil
+                    confirmError = nil
+                    if newPassword.count < 6 { newError = "Пароль не должен быть меньше 6 символов" }
+                    else if newPassword != confirm { confirmError = "Пароли не совпадают" }
+                    else if current != (model.state.sessionPassword ?? "") { currentError = "Неверный пароль" }
+                    else { model.changePasswordInSession(current: current, newPassword: newPassword, confirm: confirm) }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.state.passwordChangeBusy || model.state.passwordChangeForm == nil || current.isEmpty || newPassword.isEmpty || confirm.isEmpty)
+                if let message = model.state.passwordChangeMessage {
+                    Text(message).foregroundStyle(VidikonPalette.error)
+                }
+                if model.state.passwordChangeForm == nil, !model.state.passwordChangeBusy, model.state.passwordChangeMessage != nil {
+                    Button("Повторить") { model.openPasswordChange() }
+                }
+            }
+        }
+    }
+}
+
+struct TariffView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Если Вы решили изменить тариф, но не знаете какой выбрать — воспользуйтесь ")
+                Button("подбором тарифов") { VidikonLinks.open("https://vidikon.tv/") }.buttonStyle(.bordered)
+                Text("Смена тарифного плана осуществляется только при наличии технической возможности")
+                HStack {
+                    Text("Чтобы оставить заявку ")
+                    Button("звоните") { VidikonLinks.open("tel:+74912709709") }.buttonStyle(.bordered)
+                }
+            }
+        }
+    }
+}
+
+struct AddProfileView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var login = ""
+    @State private var password = ""
+    @State private var submitted = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                TextField("Логин", text: $login)
+                    .textFieldStyle(.roundedBorder)
+                    .textInputAutocapitalization(.never)
+                    .onChange(of: login) { _ in model.clearProfileMessage() }
+                SecureField("Пароль", text: $password)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: password) { _ in model.clearProfileMessage() }
+                Button("Добавить") {
+                    submitted = true
+                    model.addProfile(login: login, password: password)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.state.profileBusy || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                if model.state.profileBusy {
+                    HStack {
+                        ProgressView()
+                        Text("Проверяем данные кабинета…").font(.caption)
+                    }
+                }
+                if let message = model.state.profileMessage { MessageCard(text: message, error: true) }
+            }
+        }
+        .onChange(of: model.state.profileBusy) { busy in
+            guard submitted, !busy else { return }
+            if model.state.profileMessage != nil { submitted = false }
+            else { model.subScreen = nil }
+        }
+    }
+}
+
+struct NotificationSettingsView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var systemEnabled = false
+
+    var body: some View {
+        let preferences = model.notificationPreferences
+        let masterOn = preferences.master && systemEnabled
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("Получать уведомления", isOn: Binding(
+                    get: { masterOn },
+                    set: { checked in
+                        if !checked {
+                            var next = preferences
+                            next.master = false
+                            model.saveNotificationPreferences(next)
+                        } else {
+                            Task {
+                                let granted = await NotificationPoster.requestPermissionFromUser()
+                                var next = preferences
+                                next.master = granted
+                                model.saveNotificationPreferences(next)
+                                systemEnabled = await NotificationPoster.notificationsAllowed()
+                            }
+                        }
+                    }
+                ))
+                Toggle("Новости", isOn: binding(\.news)).disabled(!masterOn)
+                Toggle("Недостаточно средств на счете", isOn: binding(\.balance)).disabled(!masterOn)
+                Toggle("Новые платежи", isOn: binding(\.payments)).disabled(!masterOn)
+                Button("Проверить уведомления") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                }
+                .disabled(!masterOn)
+                Text("Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе").font(.caption)
+            }
+        }
+        .task { systemEnabled = await NotificationPoster.notificationsAllowed() }
+    }
+
+    private func binding(_ keyPath: WritableKeyPath<NotificationPreferences, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { model.notificationPreferences[keyPath: keyPath] },
+            set: { newValue in
+                var next = model.notificationPreferences
+                next[keyPath: keyPath] = newValue
+                model.saveNotificationPreferences(next)
+            }
+        )
+    }
+}
+
+struct VoluntaryBlockView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var start = Date()
+    @State private var days = 7
+
+    var body: some View {
+        let form = model.state.voluntaryForm
+        let startText = Self.cabinetDay(start)
+        let endText = voluntaryEndDate(startText, durationDays: days)
+        let allowed = voluntaryStartDateAllowed(startText) && voluntaryDurationAllowed(days)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                if model.state.voluntaryBusy && form == nil { ProgressView() }
+                if let message = model.state.voluntaryMessage?.nilIfBlank {
+                    Text(message).foregroundStyle(model.state.voluntaryCompleted ? VidikonPalette.primary : VidikonPalette.error)
+                }
+                if form == nil, !model.state.voluntaryBusy, model.state.voluntaryMessage != nil, !model.state.voluntaryCompleted {
+                    Button("Повторить") { model.openVoluntary() }
+                }
+                if let form {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Договор: \(form.agreement ?? form.agrmid ?? "")")
+                        Text("Учётная запись: \(form.account ?? form.vgid ?? "")")
+                        if let available = form.available?.nilIfBlank { Text("Доступно блокировок: \(available)").font(.caption) }
+                        if let period = form.period?.nilIfBlank { Text("Период установки одной блокировки: \(period)").font(.caption) }
+                        if let note = form.note?.nilIfBlank { Text(note).font(.caption) }
+                    }
+                    .padding(12)
+                    .background(VidikonPalette.card)
+                    DatePicker("Начало действия блокировки", selection: $start, displayedComponents: .date)
+                    HStack {
+                        Text("Период блокировки (дней):")
+                        Menu("\(days)") {
+                            ForEach(7...31, id: \.self) { value in
+                                Button("\(value)") { days = value }
+                            }
+                        }
+                    }
+                    Text("Конец действия блокировки: \(endText)")
+                    Text("Будет израсходовано: 1 блокировка").font(.caption)
+                    Button("Назначить блокировку") {
+                        model.submitVoluntary(start: startText, end: endText, days: days)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.state.voluntaryBusy || !allowed)
+                    Text("Запланированные блокировки").font(.headline)
+                    if form.scheduled.isEmpty { Text("Нет результатов.").font(.caption) }
+                    ForEach(Array(form.scheduled.enumerated()), id: \.offset) { _, block in
+                        VStack(alignment: .leading) {
+                            Text("Учётная запись: \(block.account ?? "")").font(.caption)
+                            Text("Действует с: \(block.from ?? "")").font(.caption)
+                            Text("Действует по: \(block.to ?? "")").font(.caption)
+                            Text("Состояние: \(block.state ?? "")").font(.caption)
+                        }
+                    }
+                }
+            }
+        }
+        .alert("Подтвердить активацию блокировки", isPresented: previewShown) {
+            Button("Подтвердить") { model.confirmVoluntary() }.disabled(model.state.voluntaryBusy)
+            Button("Отмена", role: .cancel) { model.dismissVoluntaryPreview() }
+        } message: {
+            if let preview = model.state.voluntaryPreview {
+                Text("Договор: \(preview.agreement ?? "")\nУчётная запись: \(preview.account ?? "")\nДействует с: \(preview.from ?? "")\nДействует по: \(preview.to ?? "")")
+            }
+        }
+        .onAppear {
+            if let raw = model.state.voluntaryForm?.startDate, let millis = voluntaryStartDateMillis(raw) {
+                start = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+            }
+        }
+    }
+
+    private static func cabinetDay(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
+    }
+
+    private var previewShown: Binding<Bool> {
+        Binding(
+            get: { model.state.voluntaryPreview != nil },
+            set: { if !$0 { model.dismissVoluntaryPreview() } }
+        )
+    }
+}
+
+struct PinSettingsView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @EnvironmentObject private var lock: AppLock
+    @State private var dialog: PinDialog?
+    @State private var first = ""
+    @State private var second = ""
+    @State private var current = ""
+    @State private var error: String?
+    @State private var busy = false
+    @State private var storageError = false
+    @State private var biometricAvailable = false
+
+    private enum PinDialog: Identifiable {
+        case enable, disable, change, newPin, wipe
+        var id: String { String(describing: self) }
+    }
+
+    var body: some View {
+        let settings = model.security
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Toggle("PIN-код", isOn: Binding(
+                    get: { settings.enabled },
+                    set: { dialog = $0 ? .enable : .disable; error = nil; first = ""; second = ""; current = "" }
+                ))
+                .disabled(busy)
+                if settings.enabled && biometricAvailable {
+                    Toggle("Вход по Fingerprint", isOn: Binding(
+                        get: { settings.biometricEnabled },
+                        set: { enabled in
+                            save { PinStore().setBiometricEnabled(enabled) }
+                        }
+                    ))
+                    .disabled(busy)
+                }
+                if settings.enabled {
+                    Button("Изменить PIN-код") { dialog = .change; current = ""; error = nil }
+                    Button("Забыли PIN-код?") { dialog = .wipe }
+                }
+                if storageError {
+                    Text("Не удалось сохранить настройку. Попробуйте ещё раз.")
+                        .font(.caption).foregroundStyle(VidikonPalette.error)
+                }
+            }
+        }
+        .task {
+            let context = LAContext()
+            biometricAvailable = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        }
+        .sheet(item: $dialog) { item in
+            NavigationStack {
+                VStack(alignment: .leading, spacing: 12) {
+                    switch item {
+                    case .enable, .newPin:
+                        Text(item == .enable ? "Задайте PIN-код" : "Новый PIN-код").font(.headline)
+                        SecureField("PIN-код", text: digits($first)).textFieldStyle(.roundedBorder)
+                        SecureField("Повторите PIN-код", text: digits($second)).textFieldStyle(.roundedBorder)
+                    case .disable, .change:
+                        Text(item == .disable ? "Отключить PIN-код" : "Введите текущий PIN-код").font(.headline)
+                        SecureField("Текущий PIN-код", text: digits($current)).textFieldStyle(.roundedBorder)
+                        if model.security.biometricEnabled {
+                            Button("Подтвердить отпечатком или лицом") {
+                                Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
+                            }
+                        }
+                    case .wipe:
+                        Text("Забыли PIN-код?").font(.headline)
+                        Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
+                    }
+                    if let error { Text(error).foregroundStyle(VidikonPalette.error).font(.caption) }
+                    HStack {
+                        Button("Отмена") { dialog = nil }
+                        Spacer()
+                        Button(item == .wipe ? "Удалить всё" : (item == .disable || item == .change ? "Подтвердить" : "Сохранить")) {
+                            confirm(item)
+                        }
+                        .disabled(busy)
+                    }
+                }
+                .padding()
+            }
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func confirm(_ item: PinDialog) {
+        switch item {
+        case .enable, .newPin:
+            if !PinStore.isValidPin(first) { error = "Введите четыре цифры" }
+            else if first != second { error = "PIN-код не совпадает" }
+            else {
+                let pin = first
+                dialog = nil
+                save { item == .enable ? PinStore().enable(pin: pin) : PinStore().setPin(pin) }
+            }
+        case .disable, .change:
+            if busy { return }
+            busy = true
+            let ok = PinStore().verify(pin: current)
+            busy = false
+            if ok { onAuthenticated(item) } else { error = "Неверный PIN-код" }
+        case .wipe:
+            dialog = nil
+            model.wipeAll()
+            lock.unlock()
+        }
+    }
+
+    private func onAuthenticated(_ item: PinDialog) {
+        if item == .disable {
+            dialog = nil
+            save { PinStore().disable() }
+        } else {
+            first = ""
+            second = ""
+            error = nil
+            dialog = .newPin
+        }
+    }
+
+    private func save(_ block: @escaping () -> Bool) {
+        if busy { return }
+        busy = true
+        let saved = block()
+        storageError = !saved
+        model.refreshSecurity()
+        busy = false
+    }
+
+    private func digits(_ value: Binding<String>) -> Binding<String> {
+        Binding(
+            get: { value.wrappedValue },
+            set: { input in
+                let filtered = input.filter(\.isNumber)
+                value.wrappedValue = String(filtered.prefix(4))
+                error = nil
+            }
+        )
+    }
+}
+
+struct ReadOnlyRow: View {
+    var label: String
+    var value: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(value.isEmpty ? " " : value)
+        }
+    }
+}
+
+func isReceiptEmail(_ value: String) -> Bool {
+    value.range(
+        of: #"^[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}$"#,
+        options: [.regularExpression, .caseInsensitive]
+    ) != nil
+}

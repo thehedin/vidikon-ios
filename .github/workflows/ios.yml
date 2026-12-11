@@ -1,0 +1,84 @@
+name: iOS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16
+        run: |
+          set -euo pipefail
+          if [ -d /Applications/Xcode_16.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.app
+          else
+            selected=""
+            for app in /Applications/Xcode_16*.app; do
+              if [ -d "$app" ]; then
+                selected="$app"
+                break
+              fi
+            done
+            if [ -z "$selected" ]; then
+              echo "Xcode 16 or newer was not found on the runner"
+              ls /Applications | grep -i xcode || true
+              exit 1
+            fi
+            sudo xcode-select -s "$selected"
+          fi
+          xcodebuild -version
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            SourcePackages
+            ~/Library/Caches/org.swift.swiftpm
+          key: ${{ runner.os }}-spm-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            ${{ runner.os }}-spm-
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Test on iPhone 16
+        run: |
+          set -euo pipefail
+          xcodebuild test \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Upload simulator app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vidikon-iphonesimulator
+          path: build/Build/Products/Debug-iphonesimulator/Vidikon.app
+          if-no-files-found: error

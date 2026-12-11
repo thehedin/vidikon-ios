@@ -1,0 +1,289 @@
+import Foundation
+
+enum CabinetEndpoint {
+    static let baseURL = "https://cabinet.vidikon.tv"
+    static let host = "cabinet.vidikon.tv"
+    static let maxBytes = 5 * 1024 * 1024
+    static let userAgent =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36"
+    static let acceptLanguage = "ru,en;q=0.8"
+    static let unsafeRedirect = "Кабинет перенаправил на небезопасный адрес"
+}
+
+struct StoredCookie: Equatable {
+    var name: String
+    var value: String
+    var domain: String
+    var path: String
+    var expires: Date?
+    var secure: Bool
+
+    var key: String { "\(name)\u{0}\(domain.lowercased())\u{0}\(path)" }
+
+    func matches(url: URL, now: Date) -> Bool {
+        guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
+        if secure && url.scheme?.lowercased() != "https" { return false }
+        if let expires, expires <= now { return false }
+        let cookieDomain = domain.lowercased()
+        let hostMatches = host == cookieDomain || host.hasSuffix("." + cookieDomain)
+        if !hostMatches { return false }
+        let cookiePath = path.isEmpty ? "/" : path
+        let requestPath = url.path.isEmpty ? "/" : url.path
+        if cookiePath == "/" { return true }
+        if requestPath == cookiePath { return true }
+        if requestPath.hasPrefix(cookiePath.hasSuffix("/") ? cookiePath : cookiePath + "/") { return true }
+        return false
+    }
+}
+
+final class MemoryCookieJar {
+    private var cookies: [String: StoredCookie] = [:]
+    private let lock = NSLock()
+
+    func store(_ incoming: [StoredCookie], for host: String) {
+        if incoming.isEmpty { return }
+        lock.lock()
+        defer { lock.unlock() }
+        for cookie in incoming {
+            cookies[cookie.key] = cookie
+        }
+        _ = host
+    }
+
+    func cookies(for url: URL, now: Date = Date()) -> [StoredCookie] {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = now
+        let expired = cookies.filter { _, cookie in
+            if let expires = cookie.expires, expires <= now { return true }
+            return false
+        }.map(\.key)
+        for key in expired { cookies.removeValue(forKey: key) }
+        return cookies.values
+            .filter { $0.matches(url: url, now: now) }
+            .sorted { $0.path.count > $1.path.count }
+    }
+
+    func header(for url: URL, now: Date = Date()) -> String? {
+        let rows = cookies(for: url, now: now)
+        if rows.isEmpty { return nil }
+        return rows.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+    }
+
+    func removeAll() {
+        lock.lock()
+        cookies.removeAll()
+        lock.unlock()
+    }
+}
+
+func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
+    var headers: [String: String] = [:]
+    for (key, value) in response.allHeaderFields {
+        guard let name = key as? String, let text = value as? String else { continue }
+        headers[name] = text
+    }
+    return HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).map { cookie in
+        StoredCookie(
+            name: cookie.name,
+            value: cookie.value,
+            domain: cookie.domain,
+            path: cookie.path,
+            expires: cookie.expiresDate,
+            secure: cookie.isSecure
+        )
+    }
+}
+
+func formBody(_ fields: [(String, String)]) -> Data {
+    let encoded = fields.map { key, value in
+        "\(formEscape(key))=\(formEscape(value))"
+    }.joined(separator: "&")
+    return Data(encoded.utf8)
+}
+
+func formEscape(_ value: String) -> String {
+    var allowed = CharacterSet.alphanumerics
+    allowed.insert(charactersIn: "-._*")
+    let percent = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    return percent.replacingOccurrences(of: "%20", with: "+")
+}
+
+func cabinetURL(_ path: String) -> URL? {
+    if path.hasPrefix("http://") || path.hasPrefix("https://") {
+        return URL(string: path)
+    }
+    guard let base = URL(string: CabinetEndpoint.baseURL + "/") else { return nil }
+    if let resolved = URL(string: path, relativeTo: base)?.absoluteURL {
+        return resolved
+    }
+    let trimmed = path.hasPrefix("/") ? String(path.dropFirst()) : path
+    return URL(string: CabinetEndpoint.baseURL + "/" + trimmed)
+}
+
+func isCabinetURL(_ url: URL) -> Bool {
+    url.scheme?.lowercased() == "https"
+        && url.host?.caseInsensitiveCompare(CabinetEndpoint.host) == .orderedSame
+}
+
+func resolveRedirect(location: String?, base: URL) -> URL? {
+    let raw = location?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if raw.isEmpty { return nil }
+    guard let resolved = URL(string: raw, relativeTo: base)?.absoluteURL else { return nil }
+    let scheme = resolved.scheme?.lowercased() ?? ""
+    if scheme != "http" && scheme != "https" { return nil }
+    return resolved
+}
+
+final class LimitedHTTP: NSObject, URLSessionDataDelegate {
+    struct Response {
+        var data: Data
+        var http: HTTPURLResponse
+        var url: URL
+    }
+
+    private final class State {
+        var data = Data()
+        var response: HTTPURLResponse?
+        var continuation: CheckedContinuation<Response, Error>?
+        var resumed = false
+        let maxBytes: Int
+        let url: URL
+
+        init(maxBytes: Int, url: URL) {
+            self.maxBytes = maxBytes
+            self.url = url
+        }
+
+        func finish(_ result: Swift.Result<Response, Error>) {
+            guard !resumed, let continuation else { return }
+            resumed = true
+            continuation.resume(with: result)
+        }
+    }
+
+    private let lock = NSLock()
+    private var states: [Int: State] = [:]
+    private lazy var session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    }()
+
+    private let requestTimeout: TimeInterval
+    private let resourceTimeout: TimeInterval
+
+    init(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) {
+        self.requestTimeout = requestTimeout
+        self.resourceTimeout = resourceTimeout
+        super.init()
+        _ = session
+    }
+
+    func send(
+        url: URL,
+        method: String,
+        body: Data?,
+        headers: [String: String],
+        maxBytes: Int
+    ) async throws -> Response {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.httpBody = body
+        request.timeoutInterval = requestTimeout
+        for (name, value) in headers {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            let task = session.dataTask(with: request)
+            let state = State(maxBytes: maxBytes, url: url)
+            state.continuation = continuation
+            lock.lock()
+            states[task.taskIdentifier] = state
+            lock.unlock()
+            task.resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        if let http = response as? HTTPURLResponse {
+            states[dataTask.taskIdentifier]?.response = http
+        }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        guard let state = states[dataTask.taskIdentifier] else {
+            lock.unlock()
+            return
+        }
+        state.data.append(data)
+        let tooBig = state.data.count > state.maxBytes
+        lock.unlock()
+        if tooBig {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let state = states.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let state else { return }
+        if state.data.count > state.maxBytes {
+            state.finish(.failure(CabinetFailure(message: "Ответ кабинета слишком большой")))
+            return
+        }
+        if let error {
+            if let urlError = error as? URLError, urlError.code == .cancelled, state.data.count > state.maxBytes {
+                state.finish(.failure(CabinetFailure(message: "Ответ кабинета слишком большой")))
+                return
+            }
+            state.finish(.failure(error))
+            return
+        }
+        guard let http = state.response ?? task.response as? HTTPURLResponse else {
+            state.finish(.failure(CabinetFailure(message: "Кабинет вернул ошибку HTTP 0")))
+            return
+        }
+        state.finish(.success(Response(data: state.data, http: http, url: task.currentRequest?.url ?? state.url)))
+    }
+}
+
+func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
+    let charset = response.value(forHTTPHeaderField: "Content-Type")?
+        .split(separator: ";")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .first { $0.lowercased().hasPrefix("charset=") }
+        .map { String($0.dropFirst("charset=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        .lowercased()
+    if charset == "windows-1251" || charset == "cp1251" {
+        return String(data: data, encoding: .windowsCP1251) ?? ""
+    }
+    return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+}

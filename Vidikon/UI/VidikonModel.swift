@@ -1,0 +1,1095 @@
+import Foundation
+import UIKit
+
+enum HomeTab: String, CaseIterable, Identifiable {
+    case balance, payments, services, news, pin, support
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .balance: return "Баланс"
+        case .payments: return "Платежи"
+        case .services: return "Услуги"
+        case .news: return "Новости"
+        case .pin: return "PIN-код"
+        case .support: return "Помощь"
+        }
+    }
+    var tabLabel: String {
+        switch self {
+        case .balance: return "Баланс"
+        case .payments: return "Платежи"
+        case .services: return "Услуги"
+        case .news: return "Новости"
+        case .pin: return "PIN"
+        case .support: return "Помощь"
+        }
+    }
+}
+
+enum HomeSubScreen: String, Identifiable {
+    case pay, promised, history, password, tariff, notifications, voluntary, addProfile
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .pay: return "Оплата"
+        case .promised: return "Обещанный платеж"
+        case .history: return "История платежей"
+        case .password: return "Изменение пароля"
+        case .tariff: return "Смена тарифного плана"
+        case .notifications: return "Настройка рассылок"
+        case .voluntary: return "Добровольная блокировка"
+        case .addProfile: return "Добавить новый договор"
+        }
+    }
+}
+
+struct CabinetUIState {
+    var loading = false
+    var message: String?
+    var token: String?
+    var balance: BalanceResponse?
+    var accounts: [ServiceAccount] = []
+    var payments: [Payment] = []
+    var promisedPayments: [Payment] = []
+    var profile: ProfileInfo?
+    var vkPosts: [VkPost] = []
+    var vkLoaded = false
+    var pendingToken: String?
+    var passwordChangeForm: PasswordChangeForm?
+    var periodFrom = CabinetUIState.defaultPeriod().0
+    var periodTo = CabinetUIState.defaultPeriod().1
+    var paymentForm: PaymentFormInfo?
+    var paymentSuggestedSum: String?
+    var promisedInfo: PromisedPaymentInfo?
+    var paymentBusy = false
+    var paymentMessage: String?
+    var paymentMessageSuccess = false
+    var passwordChangeBusy = false
+    var passwordChangeMessage: String?
+    var sessionLogin: String?
+    var sessionPassword: String?
+    var successMessage: String?
+    var voluntaryForm: VoluntaryBlockForm?
+    var voluntaryPreview: VoluntaryBlockPreview?
+    var voluntaryBusy = false
+    var voluntaryMessage: String?
+    var voluntaryCompleted = false
+    var savedProfiles: [Profile] = []
+    var activeProfileId: String?
+    var profileBusy = false
+    var profileMessage: String?
+    var profilesLoaded = false
+    var wipeRecovered = false
+    var wipePending = false
+
+    var activeProfile: Profile? { savedProfiles.first { $0.id == activeProfileId } }
+    var sessionBusy: Bool {
+        loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
+    }
+
+    static func defaultPeriod(now: Date = Date(), calendar: Calendar = .current) -> (String, String) {
+        let to = isoDate(now, calendar: calendar)
+        let fromDate = calendar.date(byAdding: .month, value: -3, to: now) ?? now
+        return (isoDate(fromDate, calendar: calendar), to)
+    }
+
+    static func isoDate(_ date: Date, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+}
+
+private struct SessionBackup {
+    var client: CabinetClient
+    var state: CabinetUIState
+}
+
+@MainActor
+final class VidikonModel: ObservableObject, CustomStringConvertible {
+    @Published private(set) var state = CabinetUIState()
+    @Published private(set) var security = SecuritySettings()
+    @Published var tab: HomeTab = .balance
+    @Published var subScreen: HomeSubScreen?
+
+    private var client = CabinetClient()
+    private let profiles = ProfileStore()
+    private let legacy = LegacyCredentialStore()
+    private let pin = PinStore()
+    private let notifications = NotificationStateStore()
+    private let engine = NotificationEngine()
+    private let gate = SessionGate()
+    private var generation = 0
+    private var opEpoch = 0
+    private var backup: SessionBackup?
+    private var vkTask: Task<Void, Never>?
+    private var initialized = false
+
+    var description: String {
+        "VidikonModel(login=\(state.sessionLogin ?? ""), password=<hidden>)"
+    }
+
+    var notificationPreferences: NotificationPreferences { notifications.preferences() }
+
+    func initialize() {
+        guard !initialized else { return }
+        initialized = true
+        Task {
+            let startup = await Task.detached { VidikonModel.loadStartup() }.value
+            security = PinStore().settings()
+            guard let saved = startup.profiles else {
+                state.wipePending = true
+                state.message = WipeMessage.incomplete
+                state.profilesLoaded = true
+                return
+            }
+            state.savedProfiles = saved.profiles
+            state.activeProfileId = saved.activeId
+            state.profilesLoaded = true
+            state.wipeRecovered = startup.wipeRecovered
+            if startup.wipeRecovered {
+                security = PinStore().settings()
+            }
+            if !saved.profiles.isEmpty {
+                engine.scheduleIfNeeded()
+            }
+            if let active = saved.active,
+               state.token == nil,
+               state.pendingToken == nil,
+               !state.loading,
+               !state.profileBusy {
+                login(active.login, password: active.password)
+            }
+        }
+    }
+
+    func login(_ login: String, password: String) {
+        if state.loading || state.profileBusy { return }
+        if state.wipePending {
+            state.message = WipeMessage.stillDeleting
+            return
+        }
+        let generation = bump()
+        state.loading = true
+        state.message = nil
+        state.successMessage = nil
+        state.profileMessage = nil
+        Task {
+            let result: LoginResult
+            do {
+                result = try await client.login(login: login, password: password)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.message = (error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету"
+                return
+            }
+            guard self.generation == generation else { return }
+            switch result {
+            case .success:
+                let saved = saveProfile(login: login, password: password, activate: true)
+                if saved.activeFor(login) == nil {
+                    client.clearSession()
+                    client = CabinetClient()
+                    let limit = saved.profiles.count >= ProfileRules.maxProfiles
+                    state.loading = false
+                    state.message = limit
+                        ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей. Вход не выполнен."
+                        : "Не удалось сохранить профиль. Вход не выполнен."
+                    state.savedProfiles = saved.profiles
+                    state.activeProfileId = saved.activeId
+                    return
+                }
+                applySuccess(login: login, password: password, result: result, saved: saved)
+                loadAll()
+            case .passwordChangeRequired(let token, let form):
+                state.loading = false
+                state.sessionLogin = login
+                state.sessionPassword = password
+                state.pendingToken = token
+                state.passwordChangeForm = form
+                state.message = form?.requirements
+            case .failure(let message, let changed):
+                if changed {
+                    _ = saveProfile(login: login, password: password, activate: true)
+                    loseSession(message)
+                } else {
+                    state.loading = false
+                    state.message = message
+                }
+            }
+        }
+    }
+
+    func changeForcedPassword(newPassword: String, confirm: String) {
+        if state.loading { return }
+        guard let pending = state.pendingToken, let current = state.sessionPassword, !current.isEmpty else {
+            state.message = "Нет активной сессии смены пароля"
+            return
+        }
+        let generation = bump()
+        state.loading = true
+        state.message = nil
+        Task {
+            do {
+                let result = try await client.changePassword(
+                    pendingToken: pending,
+                    currentPassword: current,
+                    newPassword: newPassword,
+                    confirmPassword: confirm
+                )
+                guard self.generation == generation else { return }
+                let loginName = state.sessionLogin ?? ""
+                switch result {
+                case .success:
+                    let saved = saveProfile(login: loginName, password: newPassword, activate: true)
+                    if saved.activeFor(loginName) == nil {
+                        loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
+                    } else {
+                        backup = nil
+                        applySuccess(login: loginName, password: newPassword, result: result, saved: saved)
+                        loadAll()
+                    }
+                case .failure(let message, let changed):
+                    if changed {
+                        _ = saveProfile(login: loginName, password: newPassword, activate: true)
+                        loseSession(message)
+                    } else {
+                        state.loading = false
+                        state.message = message
+                    }
+                case .passwordChangeRequired(let token, let form):
+                    state.loading = false
+                    state.pendingToken = token
+                    state.passwordChangeForm = form
+                }
+            } catch is SessionExpiredError {
+                guard self.generation == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.message = (error as? CabinetFailure)?.message ?? "Не удалось сменить пароль"
+            }
+        }
+    }
+
+    func skipPasswordChange() {
+        if state.loading { return }
+        if let saved = backup {
+            client.clearSession()
+            client = saved.client
+            let profilesNow = profiles.state()
+            state = saved.state
+            state.loading = false
+            state.profileBusy = false
+            state.pendingToken = nil
+            state.passwordChangeForm = nil
+            state.passwordChangeMessage = nil
+            state.successMessage = nil
+            state.message = "Вход в профиль отменён: требуется смена пароля"
+            state.savedProfiles = profilesNow.profiles
+            state.activeProfileId = profilesNow.activeId
+            backup = nil
+            bump()
+            return
+        }
+        let loginName = state.sessionLogin ?? ""
+        let password = state.sessionPassword ?? ""
+        if loginName.isEmpty || password.isEmpty {
+            state.message = "Нет сохранённых данных для входа"
+            return
+        }
+        let generation = bump()
+        state.loading = true
+        state.message = nil
+        Task {
+            do {
+                let continued = try await client.continueWithCurrentPassword()
+                guard self.generation == generation else { return }
+                if case .success = continued {
+                    let saved = profiles.state()
+                    applySuccess(login: loginName, password: password, result: continued, saved: saved)
+                    loadAll()
+                    return
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.generation == generation else { return }
+            }
+            login(loginName, password: password)
+        }
+    }
+
+    func loadAll() {
+        startNews()
+        let from = state.periodFrom
+        let to = state.periodTo
+        let generation = bump()
+        state.loading = true
+        state.message = nil
+        Task {
+            do {
+                let data = try await read { client in
+                    let dashboard = try await client.dashboard()
+                    let payments = try await client.payments(from: from, to: to)
+                    let profile = try await client.profile()
+                    return (dashboard, payments, profile)
+                }
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.balance = data.0.balance
+                state.accounts = data.0.accounts
+                state.payments = data.1.items
+                state.promisedPayments = data.1.promised
+                state.profile = data.2
+                updateSnapshot(dashboard: data.0, profile: data.2)
+            } catch is SessionExpiredError {
+                guard self.generation == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch is PasswordChangeRequiredError {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.pendingToken = state.pendingToken ?? "required"
+                state.message = "Кабинет требует смены пароля перед входом"
+            } catch {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.message = (error as? CabinetFailure)?.message ?? "Не удалось загрузить данные кабинета"
+            }
+        }
+    }
+
+    func setPeriod(from: String, to: String) {
+        guard isValidIsoDate(from), isValidIsoDate(to) else { return }
+        state.periodFrom = from
+        state.periodTo = to
+        let generation = bump()
+        state.loading = true
+        Task {
+            do {
+                let result = try await read { try await $0.payments(from: from, to: to) }
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.payments = result.items
+                state.promisedPayments = result.promised
+            } catch is SessionExpiredError {
+                guard self.generation == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.message = (error as? CabinetFailure)?.message ?? "Не удалось загрузить историю платежей"
+            }
+        }
+    }
+
+    func showPayment(suggested: String?) {
+        state.paymentSuggestedSum = suggested
+        subScreen = .pay
+    }
+
+    func openPayment(suggested: String?) {
+        if state.paymentBusy { return }
+        state.paymentSuggestedSum = suggested
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        state.paymentBusy = true
+        let generation = nextOp()
+        Task {
+            do {
+                let form = try await read { try await $0.paymentForm() }
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentForm = form
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить форму оплаты"
+            }
+        }
+    }
+
+    func openPromised() {
+        if state.paymentBusy { return }
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        state.paymentBusy = true
+        let generation = nextOp()
+        Task {
+            do {
+                let info = try await read { try await $0.promisedPayment() }
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.promisedInfo = info
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить обещанный платёж"
+            }
+        }
+    }
+
+    func closePayment() {
+        if state.paymentBusy { return }
+        state.paymentForm = nil
+        state.promisedInfo = nil
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        state.paymentSuggestedSum = nil
+    }
+
+    func submitPayment(sum: String, email: String, onGateway: @escaping (String) -> Void) {
+        if state.paymentBusy { return }
+        state.paymentBusy = true
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        let generation = nextOp()
+        let screen = subScreen
+        Task {
+            do {
+                let url = try await read { try await $0.submitPayment(sum: sum, email: email) }
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                onGateway(url)
+                if self.subScreen == screen {
+                    self.subScreen = nil
+                    self.closePayment()
+                }
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentMessage = (error as? CabinetFailure)?.message ?? "Не удалось начать оплату"
+            }
+        }
+    }
+
+    func submitPromised(sum: String) {
+        if state.paymentBusy { return }
+        guard let info = state.promisedInfo else {
+            state.paymentMessage = "Данные обещанного платежа не загружены"
+            return
+        }
+        state.paymentBusy = true
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        let generation = nextOp()
+        Task {
+            do {
+                _ = try await read { try await $0.submitPromisedPayment(info: info, sum: sum) }
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentMessage = promisedPaymentSuccessMessage
+                state.paymentMessageSuccess = true
+                let from = state.periodFrom
+                let to = state.periodTo
+                if let result = try? await read({ try await $0.payments(from: from, to: to) }) {
+                    guard self.opEpoch == generation else { return }
+                    state.payments = result.items
+                    state.promisedPayments = result.promised
+                }
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.paymentBusy = false
+                state.paymentMessage = (error as? CabinetFailure)?.message ?? "Не удалось провести обещанный платеж"
+            }
+        }
+    }
+
+    func openPasswordChange() {
+        if state.passwordChangeBusy { return }
+        state.passwordChangeBusy = true
+        state.passwordChangeMessage = nil
+        let generation = nextOp()
+        Task {
+            do {
+                let form = try await read { try await $0.passwordChangeForm() }
+                guard self.opEpoch == generation else { return }
+                state.passwordChangeBusy = false
+                state.passwordChangeForm = form
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.passwordChangeBusy = false
+                state.passwordChangeMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить форму смены пароля"
+            }
+        }
+    }
+
+    func changePasswordInSession(current: String, newPassword: String, confirm: String) {
+        if state.passwordChangeBusy { return }
+        guard let form = state.passwordChangeForm else {
+            state.passwordChangeMessage = "Форма смены пароля ещё не загружена"
+            return
+        }
+        let loginName = state.sessionLogin ?? ""
+        state.passwordChangeBusy = true
+        state.passwordChangeMessage = nil
+        let generation = nextOp()
+        let screen = subScreen
+        Task {
+            do {
+                let result = try await client.changePasswordInSession(
+                    form: form,
+                    currentPassword: current,
+                    newPassword: newPassword,
+                    confirmPassword: confirm,
+                    loginName: loginName
+                )
+                guard self.opEpoch == generation else { return }
+                switch result {
+                case .changed(let session):
+                    let saved = saveProfile(login: loginName, password: newPassword, activate: true)
+                    if saved.activeFor(loginName) == nil {
+                        loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
+                    } else {
+                        applySuccess(login: loginName, password: newPassword, result: session, saved: saved)
+                        state.successMessage = "Пароль успешно изменен"
+                        state.passwordChangeBusy = false
+                        if self.subScreen == screen { self.subScreen = nil }
+                    }
+                case .failure(let message, let refreshed, let changed):
+                    if changed {
+                        _ = saveProfile(login: loginName, password: newPassword, activate: true)
+                        loseSession(message)
+                    } else {
+                        state.passwordChangeBusy = false
+                        state.passwordChangeMessage = message
+                        if let refreshed { state.passwordChangeForm = refreshed }
+                    }
+                }
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.passwordChangeBusy = false
+                state.passwordChangeMessage = (error as? CabinetFailure)?.message ?? "Не удалось сменить пароль"
+            }
+        }
+    }
+
+    func openVoluntary() {
+        if state.voluntaryBusy { return }
+        state.voluntaryBusy = true
+        state.voluntaryMessage = nil
+        state.voluntaryCompleted = false
+        let generation = nextOp()
+        Task {
+            do {
+                let form = try await read { try await $0.voluntaryBlockForm() }
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                state.voluntaryForm = form
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                state.voluntaryMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить добровольную блокировку"
+            }
+        }
+    }
+
+    func submitVoluntary(start: String, end: String, days: Int) {
+        if state.voluntaryBusy { return }
+        guard let form = state.voluntaryForm else { return }
+        guard voluntaryDurationAllowed(days), voluntaryStartDateAllowed(start) else { return }
+        state.voluntaryBusy = true
+        state.voluntaryMessage = nil
+        state.voluntaryCompleted = false
+        let generation = nextOp()
+        Task {
+            do {
+                let result = try await read {
+                    try await $0.submitVoluntaryBlock(form: form, startDate: start, endDate: end, duration: days)
+                }
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                switch result {
+                case .needConfirm(let preview):
+                    state.voluntaryPreview = preview
+                case .failure(let message):
+                    state.voluntaryMessage = message
+                case .success(let message):
+                    state.voluntaryMessage = message
+                    state.voluntaryCompleted = true
+                }
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                state.voluntaryMessage = (error as? CabinetFailure)?.message ?? "Не удалось назначить блокировку"
+            }
+        }
+    }
+
+    func confirmVoluntary() {
+        if state.voluntaryBusy { return }
+        guard let preview = state.voluntaryPreview else { return }
+        state.voluntaryBusy = true
+        let generation = nextOp()
+        Task {
+            do {
+                let result = try await read { try await $0.confirmVoluntaryBlock(preview) }
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                state.voluntaryPreview = nil
+                switch result {
+                case .success(let message):
+                    state.voluntaryMessage = message
+                    state.voluntaryCompleted = true
+                    state.voluntaryForm = nil
+                case .failure(let message):
+                    state.voluntaryMessage = message
+                    state.voluntaryCompleted = false
+                case .needConfirm(let again):
+                    state.voluntaryPreview = again
+                    state.voluntaryMessage = "Подтверждение не было принято кабинетом"
+                }
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.voluntaryBusy = false
+                state.voluntaryMessage = (error as? CabinetFailure)?.message ?? "Не удалось подтвердить блокировку"
+            }
+        }
+    }
+
+    func dismissVoluntaryPreview() {
+        if state.voluntaryBusy { return }
+        state.voluntaryPreview = nil
+    }
+
+    func closeVoluntary() {
+        if state.voluntaryBusy { return }
+        state.voluntaryForm = nil
+        state.voluntaryPreview = nil
+        state.voluntaryMessage = nil
+        state.voluntaryCompleted = false
+    }
+
+    func switchProfile(id: String) {
+        if state.profileBusy { return }
+        if state.sessionBusy {
+            state.profileMessage = "Дождитесь завершения текущей операции"
+            return
+        }
+        state.profileBusy = true
+        state.profileMessage = nil
+        Task {
+            guard let stored = profiles.load() else {
+                state.profileBusy = false
+                state.profileMessage = "Не удалось прочитать сохранённые профили"
+                return
+            }
+            guard let target = stored.profiles.first(where: { $0.id == id }) else {
+                state.profileBusy = false
+                return
+            }
+            if target.id == stored.activeId, state.token != nil {
+                state.profileBusy = false
+                return
+            }
+            await startProfile(target, adding: false)
+        }
+    }
+
+    func addProfile(login: String, password: String) {
+        if state.profileBusy { return }
+        if state.sessionBusy {
+            state.profileMessage = "Дождитесь завершения текущей операции"
+            return
+        }
+        let clean = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.isEmpty || password.isEmpty {
+            state.profileMessage = "Введите логин и пароль"
+            return
+        }
+        state.profileBusy = true
+        state.profileMessage = nil
+        Task {
+            guard let stored = profiles.load() else {
+                state.profileBusy = false
+                state.profileMessage = "Не удалось прочитать сохранённые профили"
+                return
+            }
+            let existing = stored.profiles.first {
+                ProfileRules.normalizeLogin($0.login) == ProfileRules.normalizeLogin(clean)
+            }
+            if existing == nil, stored.profiles.count >= ProfileRules.maxProfiles {
+                state.profileBusy = false
+                state.profileMessage = "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей"
+                return
+            }
+            if let existing, existing.id == stored.activeId, existing.password == password, state.token != nil {
+                state.profileBusy = false
+                state.profileMessage = "Этот профиль уже открыт"
+                return
+            }
+            let temporary = Profile(
+                id: existing?.id ?? ProfileRules.newId(),
+                login: clean,
+                password: password
+            )
+            await startProfile(temporary, adding: true)
+        }
+    }
+
+    func removeProfile(id: String) {
+        if state.profileBusy { return }
+        if state.sessionBusy {
+            state.profileMessage = "Дождитесь завершения текущей операции"
+            return
+        }
+        state.profileBusy = true
+        state.profileMessage = nil
+        Task {
+            guard let next = profiles.remove(id: id) else {
+                state.profileBusy = false
+                state.profileMessage = "Не удалось удалить профиль"
+                return
+            }
+            notifications.clearProfile(id)
+            NotificationPoster.removeProfile(id)
+            state.savedProfiles = next.profiles
+            state.activeProfileId = next.activeId
+            if next.profiles.isEmpty {
+                wipeAll(success: "Профиль удалён")
+                return
+            }
+            if state.sessionLogin != nil, next.active?.id != id, let active = next.active, state.token != nil, active.id == state.activeProfileId {
+                state.profileBusy = false
+                return
+            }
+            if let active = next.active {
+                await startProfile(active, adding: false)
+            } else {
+                state.profileBusy = false
+            }
+        }
+    }
+
+    func wipeAll(success: String? = nil) {
+        if state.loading && state.wipePending { return }
+        let outcome = WipeService().wipe()
+        bump()
+        vkTask?.cancel()
+        client.clearSession()
+        client = CabinetClient()
+        backup = nil
+        security = PinStore().settings()
+        subScreen = nil
+        state = CabinetUIState()
+        state.profilesLoaded = true
+        state.wipePending = outcome != .completed
+        state.successMessage = outcome == .completed ? success : nil
+        state.message = wipeUserMessage(outcome)
+    }
+
+    func saveNotificationPreferences(_ value: NotificationPreferences) {
+        notifications.savePreferences(value)
+        objectWillChange.send()
+        if value.master, !state.savedProfiles.isEmpty {
+            engine.scheduleIfNeeded()
+        }
+    }
+
+    func refreshSecurity() {
+        security = pin.settings()
+    }
+
+    func clearMessage() { state.message = nil }
+    func clearSuccess() { state.successMessage = nil }
+    func clearProfileMessage() { state.profileMessage = nil }
+
+    func openExternal(_ url: String) {
+        guard let parsed = URL(string: url), let scheme = parsed.scheme?.lowercased(),
+              ["http", "https", "tel", "mailto"].contains(scheme)
+        else { return }
+        UIApplication.shared.open(parsed)
+    }
+
+    private func startProfile(_ target: Profile, adding: Bool) async {
+        let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
+        let next = CabinetClient()
+        let generation = bump()
+        state.profileBusy = true
+        state.message = nil
+        state.profileMessage = nil
+        state.successMessage = nil
+        let result: LoginResult
+        do {
+            result = try await next.login(login: target.login, password: target.password)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard self.generation == generation else { return }
+            state.profileBusy = false
+            state.profileMessage = (error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету"
+            return
+        }
+        guard self.generation == generation else { return }
+        switch result {
+        case .success:
+            if adding {
+                let saved = saveProfile(login: target.login, password: target.password, activate: true)
+                if saved.activeFor(target.login) == nil {
+                    next.clearSession()
+                    let limit = saved.profiles.count >= ProfileRules.maxProfiles
+                    state.profileBusy = false
+                    state.profileMessage = limit
+                        ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей"
+                        : "Не удалось сохранить профиль"
+                    return
+                }
+                client.clearSession()
+                client = next
+                backup = nil
+                applySuccess(login: target.login, password: target.password, result: result, saved: saved)
+            } else {
+                _ = profiles.setActive(id: target.id)
+                client.clearSession()
+                client = next
+                backup = nil
+                let saved = profiles.state()
+                applySuccess(login: target.login, password: target.password, result: result, saved: saved)
+            }
+            state.profileBusy = false
+            loadAll()
+        case .passwordChangeRequired(let token, let form):
+            _ = saveProfile(login: target.login, password: target.password, activate: previous == nil)
+            if let previous {
+                backup?.client.clearSession()
+                backup = previous
+            } else {
+                client.clearSession()
+                backup = nil
+            }
+            client = next
+            state.profileBusy = false
+            state.loading = false
+            state.token = nil
+            state.pendingToken = token
+            state.passwordChangeForm = form
+            state.sessionLogin = target.login
+            state.sessionPassword = target.password
+            state.message = form?.requirements
+            state.savedProfiles = profiles.state().profiles
+        case .failure(let message, _):
+            next.clearSession()
+            state.profileBusy = false
+            state.profileMessage = message
+        }
+    }
+
+    private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) {
+        guard case .success(let token, let balance, let accounts) = result else { return }
+        state.loading = false
+        state.profileBusy = false
+        state.token = token
+        state.pendingToken = nil
+        state.passwordChangeForm = nil
+        state.sessionLogin = login
+        state.sessionPassword = password
+        state.balance = balance
+        state.accounts = accounts
+        state.savedProfiles = saved.profiles
+        state.activeProfileId = saved.activeId
+        state.message = nil
+    }
+
+    private func loseSession(_ message: String?) {
+        vkTask?.cancel()
+        client.clearSession()
+        client = CabinetClient()
+        backup = nil
+        let saved = profiles.state()
+        let profilesLoaded = true
+        state = CabinetUIState()
+        state.message = message
+        state.savedProfiles = saved.profiles
+        state.activeProfileId = saved.activeId
+        state.profilesLoaded = profilesLoaded
+        subScreen = nil
+        bump()
+    }
+
+    private func saveProfile(login: String, password: String, activate: Bool) -> ProfileState {
+        let current = profiles.state()
+        let normalized = ProfileRules.normalizeLogin(login)
+        let existing = current.profiles.first { ProfileRules.normalizeLogin($0.login) == normalized }
+        let savedId: String?
+        if let existing {
+            savedId = profiles.update(id: existing.id) { current in
+                var copy = current
+                copy.password = password
+                copy.login = login.trimmingCharacters(in: .whitespacesAndNewlines)
+                return copy
+            }?.id
+        } else {
+            switch profiles.add(login: login, password: password) {
+            case .added(let profile):
+                savedId = profile.id
+            case .alreadyExists(let profile):
+                savedId = profiles.update(id: profile.id) { current in
+                    var copy = current
+                    copy.password = password
+                    return copy
+                }?.id
+            default:
+                savedId = nil
+            }
+        }
+        guard let savedId else {
+            return activate ? ProfileState(profiles: current.profiles, activeId: nil) : current
+        }
+        if activate {
+            _ = profiles.setActive(id: savedId)
+        }
+        return profiles.state()
+    }
+
+    private func updateSnapshot(dashboard: Dashboard, profile: ProfileInfo) {
+        guard let id = state.activeProfileId else { return }
+        let address = dashboard.accounts.compactMap { $0.address?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+            ?? profile.address
+        _ = profiles.updateSnapshot(
+            id: id,
+            contract: state.sessionLogin,
+            address: address,
+            phone: profile.phone,
+            fio: profile.fio,
+            balance: dashboard.balance.balance,
+            currency: dashboard.balance.currency
+        )
+        let saved = profiles.state()
+        state.savedProfiles = saved.profiles
+        state.activeProfileId = saved.activeId
+    }
+
+    private func startNews() {
+        if vkTask != nil { return }
+        vkTask = Task {
+            while !Task.isCancelled {
+                do {
+                    let posts = try await VkClient().latestPosts()
+                    if !posts.isEmpty { state.vkPosts = posts }
+                } catch is CancellationError {
+                    return
+                } catch {}
+                state.vkLoaded = true
+                try? await Task.sleep(nanoseconds: 15 * 60 * 1_000_000_000)
+            }
+        }
+    }
+
+    private func read<T>(_ block: (CabinetClient) async throws -> T) async throws -> T {
+        let active = client
+        do {
+            return try await block(active)
+        } catch is SessionExpiredError {
+            try await gate.reauthenticate(login: state.sessionLogin, password: state.sessionPassword) {
+                let outcome = (try? await active.login(
+                    login: self.state.sessionLogin ?? "",
+                    password: self.state.sessionPassword ?? ""
+                )) ?? .failure(message: "нет связи с кабинетом")
+                if case .passwordChangeRequired(let token, let form) = outcome {
+                    self.state.pendingToken = token
+                    self.state.passwordChangeForm = form
+                }
+                return outcome
+            }
+            return try await block(active)
+        }
+    }
+
+    @discardableResult
+    private func bump() -> Int {
+        generation += 1
+        return generation
+    }
+
+    private func nextOp() -> Int {
+        opEpoch += 1
+        return opEpoch
+    }
+
+    private struct Startup: Sendable {
+        var profiles: ProfileState?
+        var wipeRecovered: Bool
+    }
+
+    private nonisolated static func loadStartup() -> Startup {
+        if WipeState.isPending() {
+            let done = WipeService().recoverIfNeeded()
+            if !done { return Startup(profiles: nil, wipeRecovered: false) }
+            let store = ProfileStore()
+            _ = LegacyCredentialStore().load().map { store.migrateLegacy(login: $0.0, password: $0.1) }
+            return Startup(profiles: store.state(), wipeRecovered: true)
+        }
+        let store = ProfileStore()
+        if let legacy = LegacyCredentialStore().load() {
+            if store.state().profiles.isEmpty {
+                _ = store.migrateLegacy(login: legacy.0, password: legacy.1)
+            }
+            _ = LegacyCredentialStore().clear()
+        }
+        return Startup(profiles: store.state(), wipeRecovered: false)
+    }
+}
+
+private extension ProfileState {
+    func activeFor(_ login: String) -> Profile? {
+        let normalized = ProfileRules.normalizeLogin(login)
+        guard let profile = profiles.first(where: { ProfileRules.normalizeLogin($0.login) == normalized }) else {
+            return nil
+        }
+        return profile.id == activeId ? profile : nil
+    }
+}

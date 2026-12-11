@@ -1,0 +1,594 @@
+import BackgroundTasks
+import Foundation
+import UserNotifications
+
+enum SyncSchedule {
+    static let version = "news-1h-balance-6h-v1"
+    static let refreshId = "tv.vidikon.lk.sync"
+    static let processingId = "tv.vidikon.lk.sync-processing"
+    static let newsInterval: TimeInterval = 60 * 60
+    static let billingInterval: TimeInterval = 6 * 60 * 60
+    static let balanceCheckDay = 20
+    static let maxPaymentKeys = 500
+    static let newsSnippetLength = 80
+    static let balanceMarker = "agreement"
+}
+
+struct SyncDecision: Equatable {
+    var checkNews: Bool
+    var checkPayments: Bool
+    var checkBalance: Bool
+}
+
+func syncDecision(
+    now: Date,
+    preferences: NotificationPreferences,
+    notificationsEnabled: Bool,
+    hasSubscriber: Bool,
+    lastNewsCheckAt: Int64,
+    lastPaymentCheckAt: Int64,
+    lastBalanceCheckAt: Int64,
+    balanceNotifiedCycle: String?,
+    calendar input: Calendar = .current
+) -> SyncDecision {
+    guard notificationsEnabled, preferences.master, hasSubscriber else {
+        return SyncDecision(checkNews: false, checkPayments: false, checkBalance: false)
+    }
+    var calendar = input
+    let parts = calendar.dateComponents([.year, .month, .day], from: now)
+    let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+    let millis = Int64(now.timeIntervalSince1970 * 1000)
+    let newsDue = TimeInterval(millis - lastNewsCheckAt) / 1000 >= SyncSchedule.newsInterval
+    let paymentsDue = TimeInterval(millis - lastPaymentCheckAt) / 1000 >= SyncSchedule.billingInterval
+    let balanceDue = TimeInterval(millis - lastBalanceCheckAt) / 1000 >= SyncSchedule.billingInterval
+    let balanceWindow = (parts.day ?? 0) >= SyncSchedule.balanceCheckDay && balanceNotifiedCycle != monthKey
+    return SyncDecision(
+        checkNews: preferences.news && newsDue,
+        checkPayments: preferences.payments && paymentsDue,
+        checkBalance: preferences.balance && balanceWindow && balanceDue
+    )
+}
+
+func freshVkPosts(_ posts: [VkPost], lastId: Int) -> [VkPost] {
+    posts.filter { ($0.id ?? 0) > lastId }.sorted { ($0.id ?? 0) > ($1.id ?? 0) }
+}
+
+func newsDigestText(_ posts: [VkPost]) -> String {
+    let ordered = posts.sorted { ($0.id ?? 0) > ($1.id ?? 0) }
+    if ordered.isEmpty { return "" }
+    if ordered.count == 1 { return ordered[0].text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    let heading = "\(ordered.count) \(pluralRecords(ordered.count)) в сообществе «Видикон»"
+    let lines = ordered.map { post -> String in
+        let snippet = post.text.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        let clipped = snippet.count > SyncSchedule.newsSnippetLength
+            ? String(snippet.prefix(SyncSchedule.newsSnippetLength))
+            : String(snippet)
+        return "• \(clipped)"
+    }
+    return ([heading] + lines).joined(separator: "\n")
+}
+
+func pluralRecords(_ count: Int) -> String {
+    let last = count % 10
+    let lastTwo = count % 100
+    if last == 1 && lastTwo != 11 { return "новая запись" }
+    if (2...4).contains(last) && !(12...14).contains(lastTwo) { return "новые записи" }
+    return "новых записей"
+}
+
+func paymentKey(_ payment: Payment) -> String? {
+    let id = payment.paymentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !id.isEmpty { return "id:\(id)" }
+    return [payment.date ?? "", payment.amount ?? "", payment.status ?? ""].joined(separator: "|")
+}
+
+struct PaymentObservation: Equatable {
+    var seen: Set<String> = []
+    var baselineReady: Bool = false
+}
+
+struct PaymentCheck: Equatable {
+    var observation: PaymentObservation
+    var text: String?
+}
+
+func observePayments(_ payments: [Payment], _ observation: PaymentObservation) -> PaymentCheck {
+    let known = payments.compactMap(paymentKey)
+    var next = observation
+    if !observation.baselineReady {
+        if observation.seen.isEmpty {
+            next.seen = mergePaymentKeys(known, [])
+            next.baselineReady = true
+            return PaymentCheck(observation: next, text: nil)
+        }
+        next.baselineReady = true
+    }
+    if payments.isEmpty { return PaymentCheck(observation: next, text: nil) }
+    var seenKeys = Set<String>()
+    var fresh: [Payment] = []
+    for payment in payments {
+        guard let key = paymentKey(payment), seenKeys.insert(key).inserted else { continue }
+        if next.seen.contains(key) { continue }
+        fresh.append(payment)
+    }
+    if fresh.isEmpty { return PaymentCheck(observation: next, text: nil) }
+    next.seen = mergePaymentKeys(known, next.seen)
+    return PaymentCheck(observation: next, text: paymentText(fresh))
+}
+
+func mergePaymentKeys(_ known: [String], _ seen: Set<String>) -> Set<String> {
+    var merged: [String] = []
+    var used = Set<String>()
+    for key in known + Array(seen) where used.insert(key).inserted {
+        merged.append(key)
+        if merged.count == SyncSchedule.maxPaymentKeys { break }
+    }
+    return Set(merged)
+}
+
+func paymentText(_ payments: [Payment]) -> String {
+    let amounts = payments.map { parseMoney($0.amount) }
+    if amounts.allSatisfy({ $0 != nil }) {
+        let total = amounts.compactMap { $0 }.reduce(0, +)
+        if payments.count == 1 {
+            return "Новый платёж на сумму \(formatRubles(total))"
+        }
+        return "\(payments.count) \(pluralNewPayments(payments.count)) на общую сумму \(formatRubles(total))"
+    }
+    if payments.count > 1 {
+        return "Поступило \(payments.count) \(pluralNewPayments(payments.count))"
+    }
+    let raw = payments.first?.amount?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    if !raw.isEmpty { return "Новый платёж на сумму \(raw)" }
+    return "Поступил новый платёж"
+}
+
+func pluralNewPayments(_ count: Int) -> String {
+    let last = count % 10
+    let lastTwo = count % 100
+    if last == 1 && lastTwo != 11 { return "новый платёж" }
+    if (2...4).contains(last) && !(12...14).contains(lastTwo) { return "новых платежа" }
+    return "новых платежей"
+}
+
+func wasChargedThisMonth(payments: [Payment], rent: Double, month: Int, year: Int) -> Bool {
+    payments.contains { payment in
+        guard let date = parseCabinetDate(payment.date) else { return false }
+        if date.day != 1 || date.month != month || normalizeYear(date.year) != year { return false }
+        guard let amount = parseMoney(payment.amount) else { return true }
+        return amount >= rent * 0.9
+    }
+}
+
+struct BalanceDecision: Equatable {
+    var shortfall: Double?
+    var cycle: String?
+    var notified: Set<String>
+}
+
+func balanceDecision(
+    balance: Double?,
+    rents: [Double],
+    payments: [Payment],
+    day: Int,
+    month: Int,
+    year: Int,
+    cycle: String?,
+    notified: Set<String>
+) -> BalanceDecision {
+    let monthKey = String(format: "%04d-%02d", year, month)
+    let kept = Set(notified.filter { $0.hasPrefix("\(monthKey)|") })
+    guard let balance else {
+        return BalanceDecision(shortfall: nil, cycle: cycle, notified: kept)
+    }
+    if day < SyncSchedule.balanceCheckDay {
+        return BalanceDecision(shortfall: nil, cycle: cycle, notified: kept)
+    }
+    if cycle == monthKey {
+        return BalanceDecision(shortfall: nil, cycle: cycle, notified: kept)
+    }
+    let positive = rents.filter { $0 > 0 }
+    if positive.isEmpty {
+        return BalanceDecision(shortfall: nil, cycle: monthKey, notified: kept)
+    }
+    let total = positive.reduce(0, +)
+    let charged = positive.allSatisfy { wasChargedThisMonth(payments: payments, rent: $0, month: month, year: year) }
+    if balance + 0.005 >= total || charged {
+        return BalanceDecision(shortfall: nil, cycle: monthKey, notified: kept)
+    }
+    let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
+    if kept.contains(marker) {
+        return BalanceDecision(shortfall: nil, cycle: monthKey, notified: kept)
+    }
+    return BalanceDecision(shortfall: total - balance, cycle: monthKey, notified: kept.union([marker]))
+}
+
+enum NotificationPoster {
+    static let newsId = "vidikon.news"
+    static let openTab = "open_tab"
+    static let profileId = "profile_id"
+    static let tabNews = "news"
+    static let tabPayments = "payments"
+    static let tabBalance = "balance"
+
+    static func requestPermissionFromUser() async -> Bool {
+        let center = UNUserNotificationCenter.current()
+        return (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    static func notificationsAllowed() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+    }
+
+    static func showNews(_ text: String) async -> Bool {
+        let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let heading = lines.first.flatMap { $0.count <= 60 ? String($0) : nil }
+        let title = heading ?? "Новость от Видикон"
+        let body = (heading != nil && lines.count > 1) ? lines.dropFirst().joined(separator: "\n") : text
+        return await show(
+            id: newsId,
+            title: title,
+            body: body,
+            publicText: "Новости сообщества «Видикон»",
+            tab: tabNews,
+            profileId: nil
+        )
+    }
+
+    static func showInsufficientFunds(profileId: String, contract: String?, address: String?, shortfall: Double) async -> Bool {
+        let body = [
+            "Пополните баланс: не хватает \(formatRubles(shortfall))",
+            profileLine(contract, address),
+        ].compactMap { $0 }.joined(separator: "\n")
+        return await show(
+            id: "vidikon.balance.\(profileId)",
+            title: "Денег недостаточно",
+            body: body,
+            publicText: "Проверьте баланс лицевого счёта",
+            tab: tabBalance,
+            profileId: profileId
+        )
+    }
+
+    static func showPayment(profileId: String, contract: String?, address: String?, text: String) async -> Bool {
+        let body = [text, profileLine(contract, address)].compactMap { $0 }.joined(separator: "\n")
+        return await show(
+            id: "vidikon.payment.\(profileId)",
+            title: "Новый платёж",
+            body: body,
+            publicText: "Поступил новый платёж",
+            tab: tabPayments,
+            profileId: profileId
+        )
+    }
+
+    static func removeProfile(_ profileId: String) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [
+            "vidikon.payment.\(profileId)",
+            "vidikon.balance.\(profileId)",
+        ])
+    }
+
+    static func removeAll() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllDeliveredNotifications()
+        center.removeAllPendingNotificationRequests()
+    }
+
+    private static func profileLine(_ contract: String?, _ address: String?) -> String? {
+        let cleanContract = contract?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanAddress = address?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        if cleanContract == nil && cleanAddress == nil { return nil }
+        return [cleanContract.map { "Договор \($0)" }, cleanAddress].compactMap { $0 }.joined(separator: " • ")
+    }
+
+    private static func show(
+        id: String,
+        title: String,
+        body: String,
+        publicText: String,
+        tab: String,
+        profileId: String?
+    ) async -> Bool {
+        if WipeState.isPending() { return false }
+        guard await notificationsAllowed() else { return false }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        var info: [String: Any] = [openTab: tab]
+        if let profileId { info[Self.profileId] = profileId }
+        content.userInfo = info
+        content.threadIdentifier = tab == tabNews ? "vidikon_news" : "vidikon_billing"
+        content.subtitle = publicText
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+        } catch {
+            return false
+        }
+        if WipeState.isPending() {
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+            return false
+        }
+        return true
+    }
+}
+
+final class NotificationEngine {
+    private static var registered = false
+    private let state = NotificationStateStore()
+    private let profiles = ProfileStore()
+    private let legacy = LegacyCredentialStore()
+
+    func registerBackgroundTasks() {
+        guard !Self.registered else { return }
+        Self.registered = true
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: SyncSchedule.refreshId, using: nil) { task in
+            self.handle(task)
+        }
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: SyncSchedule.processingId, using: nil) { task in
+            self.handle(task)
+        }
+    }
+
+    func scheduleIfNeeded() {
+        VidikonLocks.schedule.lock()
+        defer { VidikonLocks.schedule.unlock() }
+        if WipeState.isPending() { return }
+        BGTaskScheduler.shared.getPendingTaskRequests { requests in
+            let pending = Set(requests.map(\.identifier))
+            let sameVersion = self.state.scheduleVersion == SyncSchedule.version
+            let alreadyQueued = pending.contains(SyncSchedule.refreshId) && pending.contains(SyncSchedule.processingId)
+            if sameVersion && alreadyQueued { return }
+            self.submit(SyncSchedule.refreshId)
+            self.submit(SyncSchedule.processingId)
+            self.state.scheduleVersion = SyncSchedule.version
+        }
+    }
+
+    func cancel() {
+        VidikonLocks.schedule.lock()
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.refreshId)
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.processingId)
+        VidikonLocks.schedule.unlock()
+    }
+
+    func runIfDue() async {
+        await performSync()
+    }
+
+    private func handle(_ task: BGTask) {
+        let work = Task {
+            await self.performSync()
+            self.scheduleIfNeeded()
+            task.setTaskCompleted(success: true)
+        }
+        task.expirationHandler = { work.cancel() }
+    }
+
+    private func submit(_ identifier: String) {
+        let request: BGTaskRequest
+        if identifier == SyncSchedule.processingId {
+            let processing = BGProcessingTaskRequest(identifier: identifier)
+            processing.requiresNetworkConnectivity = true
+            processing.earliestBeginDate = Date().addingTimeInterval(SyncSchedule.newsInterval)
+            request = processing
+        } else {
+            let refresh = BGAppRefreshTaskRequest(identifier: identifier)
+            refresh.earliestBeginDate = Date().addingTimeInterval(SyncSchedule.newsInterval)
+            request = refresh
+        }
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private func performSync() async {
+        if WipeState.isPending() { return }
+        let preferences = state.preferences()
+        guard await NotificationPoster.notificationsAllowed(), preferences.master else { return }
+        let saved = profiles.state().profiles
+        let legacyCredentials = saved.isEmpty ? legacy.load() : nil
+        guard !saved.isEmpty || legacyCredentials != nil else { return }
+        let decision = syncDecision(
+            now: Date(),
+            preferences: preferences,
+            notificationsEnabled: true,
+            hasSubscriber: true,
+            lastNewsCheckAt: state.lastNewsCheckAt,
+            lastPaymentCheckAt: 0,
+            lastBalanceCheckAt: 0,
+            balanceNotifiedCycle: nil
+        )
+        if decision.checkNews {
+            if let posts = try? await VkClient().latestPosts() {
+                publishNews(posts)
+            }
+        }
+        guard preferences.balance || preferences.payments else { return }
+        if saved.isEmpty, let legacyCredentials {
+            await processProfile(
+                id: legacyProfileId,
+                login: legacyCredentials.0,
+                password: legacyCredentials.1,
+                contract: nil,
+                address: nil,
+                preferences: preferences
+            )
+            return
+        }
+        for profile in saved {
+            if WipeState.isPending() { return }
+            await processProfile(
+                id: profile.id,
+                login: profile.login,
+                password: profile.password,
+                contract: profile.contract ?? profile.login,
+                address: profile.address,
+                preferences: preferences
+            )
+        }
+    }
+
+    private func publishNews(_ posts: [VkPost]) {
+        VidikonLocks.notifications.lock()
+        defer { VidikonLocks.notifications.unlock() }
+        if WipeState.isPending() { return }
+        state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+        guard !profiles.state().profiles.isEmpty || legacy.load() != nil else { return }
+        let newest = posts.compactMap(\.id).max()
+        if newest == nil || posts.contains(where: { $0.id == nil }) {
+            publishNewsByKey(posts)
+            return
+        }
+        let previous = state.lastPostId
+        if previous == 0 {
+            markPostsSeen(posts)
+            return
+        }
+        let fresh = freshVkPosts(posts, lastId: previous)
+        if fresh.isEmpty { return }
+        let text = newsDigestText(fresh)
+        Task {
+            let shown = await NotificationPoster.showNews(text)
+            if shown {
+                VidikonLocks.notifications.lock()
+                self.markPostsSeen(posts)
+                self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+                VidikonLocks.notifications.unlock()
+            }
+        }
+    }
+
+    private func publishNewsByKey(_ posts: [VkPost]) {
+        guard let post = posts.max(by: { postDateOrder($0.date) < postDateOrder($1.date) }),
+              let key = postKey(post)
+        else { return }
+        let previous = state.lastPostKey
+        let seenById = post.id != nil && state.lastPostId != 0 && (post.id ?? 0) <= state.lastPostId
+        if seenById || previous == nil || previous == key {
+            markPostsSeen(posts)
+            return
+        }
+        let text = post.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return }
+        Task {
+            if await NotificationPoster.showNews(text) {
+                VidikonLocks.notifications.lock()
+                self.markPostsSeen(posts)
+                VidikonLocks.notifications.unlock()
+            }
+        }
+    }
+
+    private func markPostsSeen(_ posts: [VkPost]) {
+        if let id = posts.compactMap(\.id).max() {
+            state.lastPostId = max(id, state.lastPostId)
+        }
+        if let post = posts.max(by: { postDateOrder($0.date) < postDateOrder($1.date) }), let key = postKey(post) {
+            state.lastPostKey = key
+        }
+    }
+
+    private func processProfile(
+        id: String,
+        login: String,
+        password: String,
+        contract: String?,
+        address: String?,
+        preferences: NotificationPreferences
+    ) async {
+        let scoped = NotificationStateStore(profileId: id)
+        let now = Date()
+        let calendar = Calendar.current
+        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+        let millis = Int64(now.timeIntervalSince1970 * 1000)
+        let runPayments = preferences.payments
+            && TimeInterval(millis - scoped.lastPaymentCheckAt) / 1000 >= SyncSchedule.billingInterval
+        let runBalance = preferences.balance
+            && scoped.balanceNotifiedCycle != monthKey
+            && (parts.day ?? 0) >= SyncSchedule.balanceCheckDay
+            && TimeInterval(millis - scoped.lastBalanceCheckAt) / 1000 >= SyncSchedule.billingInterval
+        if !runPayments && !runBalance { return }
+        let today = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 1)
+        let monthStart = String(format: "%04d-%02d-01", parts.year ?? 0, parts.month ?? 0)
+        let client = CabinetClient()
+        guard case .success = try? await client.login(login: login, password: password) else { return }
+        let dashboard = runBalance ? (try? await client.dashboard()) : nil
+        if let dashboard, id != legacyProfileId {
+            _ = profiles.updateSnapshot(id: id, balance: dashboard.balance.balance, currency: dashboard.balance.currency)
+        }
+        let paymentItems = runPayments ? (try? await client.payments())?.items : nil
+        let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
+        if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
+            let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
+            let decision = balanceDecision(
+                balance: parseMoney(dashboard.balance.balance),
+                rents: rents,
+                payments: monthPayments,
+                day: parts.day ?? 0,
+                month: parts.month ?? 0,
+                year: parts.year ?? 0,
+                cycle: scoped.balanceNotifiedCycle,
+                notified: scoped.notifiedInsufficient
+            )
+            if let shortfall = decision.shortfall {
+                let shown = await NotificationPoster.showInsufficientFunds(
+                    profileId: id,
+                    contract: contract,
+                    address: address,
+                    shortfall: shortfall
+                )
+                VidikonLocks.notifications.lock()
+                if shown && !WipeState.isPending() {
+                    scoped.notifiedInsufficient = decision.notified
+                    scoped.balanceNotifiedCycle = decision.cycle
+                    scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+                }
+                VidikonLocks.notifications.unlock()
+            } else {
+                VidikonLocks.notifications.lock()
+                scoped.notifiedInsufficient = decision.notified
+                scoped.balanceNotifiedCycle = decision.cycle
+                scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+                VidikonLocks.notifications.unlock()
+            }
+        }
+        if runPayments, let paymentItems {
+            let plan = observePayments(paymentItems, PaymentObservation(
+                seen: scoped.seenPaymentKeys,
+                baselineReady: scoped.paymentBaselineReady
+            ))
+            if let text = plan.text {
+                let shown = await NotificationPoster.showPayment(
+                    profileId: id,
+                    contract: contract,
+                    address: address,
+                    text: text
+                )
+                guard shown, !WipeState.isPending() else { return }
+            }
+            VidikonLocks.notifications.lock()
+            scoped.seenPaymentKeys = plan.observation.seen
+            scoped.paymentBaselineReady = plan.observation.baselineReady
+            scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            VidikonLocks.notifications.unlock()
+        }
+    }
+
+    private func postKey(_ post: VkPost) -> String? {
+        [post.id.map(String.init) ?? "", post.date].joined(separator: "|")
+    }
+
+    private func postDateOrder(_ raw: String) -> Int {
+        guard let date = parseCabinetDate(raw) else { return 0 }
+        return date.year * 10_000 + date.month * 100 + date.day
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
