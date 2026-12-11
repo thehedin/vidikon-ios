@@ -29,7 +29,7 @@
 **https://github.com/thehedin/vidikon-ios/releases/tag/latest**
 
 Установка на iPhone — через Sideloadly или AltStore, пошагово описано в
-[`dist/Инструкция-проверка.txt`](dist/Инструкция-проверка.txt).
+[`INSTALL.md`](INSTALL.md).
 
 ## Сборка и тесты
 
@@ -58,7 +58,6 @@ Vidikon/
   UI/         экраны кабинета, замок PIN/Face ID
   Resources/  иконка, Info.plist
 VidikonTests/ модульные тесты (XCTest)
-dist/         инструкция по установке тестовой сборки
 ```
 
 ## Зависимости
