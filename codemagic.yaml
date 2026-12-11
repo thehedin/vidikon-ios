@@ -87,27 +87,28 @@ workflows:
           TAG="latest"
           SHA="${CM_COMMIT:-unknown}"
           SHA="${SHA:0:7}"
+          VERSION=$(grep -oE 'MARKETING_VERSION: "[^"]+"' project.yml | head -1 | cut -d'"' -f2)
+          NOTES=$(printf '%s\n' \
+            "**Видикон — личный кабинет для iPhone**" \
+            "" \
+            "Неподписанная сборка для установки на iPhone через Sideloadly или AltStore." \
+            "Пошаговая инструкция — [Инструкция-проверка.txt](https://github.com/${REPO}/blob/main/dist/Инструкция-проверка.txt)." \
+            "" \
+            "- Версия: ${VERSION:-0.2.0}" \
+            "- Сборка: ${BUILD_NUMBER:-?}" \
+            "- Коммит: \`${SHA}\`" \
+            "" \
+            "Сборка живёт 7 дней с момента подписи, затем приложение нужно установить" \
+            "заново (данные сохраняются).")
           # Один rolling-релиз «latest»: каждый успешный прогон заменяет его
           # свежим ipa, ссылка для скачивания не меняется.
           gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes >/dev/null 2>&1 || true
-          if ! gh release create "$TAG" \
+          gh release create "$TAG" \
             --repo "$REPO" \
             --target "${CM_COMMIT:-main}" \
-            --title "Vidikon — сборка ${BUILD_NUMBER:-?} (${SHA})" \
-            --notes "**Видикон — личный кабинет для iPhone**
-
-Неподписанная сборка: устанавливается в обход App Store через Sideloadly
-или AltStore. Пошаговая инструкция —
-[Инструкция-проверка.txt](https://github.com/${REPO}/blob/main/dist/Инструкция-проверка.txt).
-
-- Сборка: ${BUILD_NUMBER:-?}
-- Коммит: ${SHA}
-
-Сборка живёт 7 дней с момента подписи, затем приложение нужно установить
-заново (данные сохраняются)." \
-            Vidikon-unsigned.ipa; then
-            gh release upload "$TAG" --repo "$REPO" --clobber Vidikon-unsigned.ipa
-          fi
+            --title "Видикон для iOS — версия ${VERSION:-0.2.0} (сборка ${BUILD_NUMBER:-?})" \
+            --notes "$NOTES" \
+            Vidikon-unsigned.ipa
     artifacts:
       - build/Build/Products/Debug-iphonesimulator/Vidikon.app
       - Vidikon-unsigned.ipa
