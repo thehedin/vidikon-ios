@@ -4,7 +4,10 @@ import SwiftSoup
 let vkWallPosts = 10
 
 final class VkClient {
-    private let pageHTTP = LimitedHTTP(requestTimeout: 30, resourceTimeout: 45)
+    // Страницу ВКонтакте vk.com отдаёт через редиректы (например, на vk.ru):
+    // ведём их за транспортом, как в Android (OkHttp по умолчанию). Короткие
+    // ссылки resolveVkLink ведёт вручную — linkHTTP остаётся без редиректов.
+    private let pageHTTP = LimitedHTTP(requestTimeout: 30, resourceTimeout: 45, followsRedirects: true)
     private let linkHTTP = LimitedHTTP(requestTimeout: 5, resourceTimeout: 15)
     private let maxBytes = 8 * 1024 * 1024
     private let pageURL = URL(string: "https://vk.com/vidikontv?w=wall")!

@@ -1,8 +1,6 @@
 import SwiftUI
-import WebKit
-
 import UIKit
-import SwiftUI
+import WebKit
 
 /// Картинка новости из защищённого загрузчика (см. RemoteImageCache):
 /// при смене поста прежняя картинка не показывается.
@@ -29,10 +27,10 @@ struct RemoteImageView: View {
 
 struct HomeView: View {
     @EnvironmentObject private var model: VidikonModel
+    @StateObject private var supportHost = SupportWebViewHost()
     @State private var panelOpen = false
     @State private var confirmLogout = false
     @State private var pendingRemoval: Profile?
-    @State private var pageIndex = 0
     @State private var loadedSubscreen: HomeSubScreen?
 
     var body: some View {
@@ -84,6 +82,11 @@ struct HomeView: View {
             }
         }
         .onAppear { model.loadAll() }
+        .onDisappear {
+            // Выход из кабинета: черновик формы поддержки, история и cookies
+            // стираем (см. destroy) — не оставляем их на устройстве.
+            supportHost.destroy()
+        }
         .onChange(of: model.tab) { _ in
             // Смена вкладки (в т.ч. из deep-link) закрывает подэкран:
             // сбрасываем флаг автозагрузки, иначе повторное открытие
@@ -230,44 +233,7 @@ struct HomeView: View {
         switch model.tab {
         case .balance:
             if model.state.savedProfiles.count >= 2 {
-                TabView(selection: $pageIndex) {
-                    ForEach(Array(model.state.savedProfiles.enumerated()), id: \.element.id) { index, profile in
-                        Group {
-                            if profile.id == model.state.activeProfileId {
-                                BalancePage(
-                                    fio: model.state.profile?.fio?.nilIfBlank ?? profile.fio,
-                                    contract: profile.contract?.nilIfBlank ?? profile.login,
-                                    phone: model.state.profile?.phone?.nilIfBlank ?? profile.phone,
-                                    address: model.state.accounts.compactMap { $0.address?.nilIfBlank }.first ?? profile.address,
-                                    balance: model.state.balance,
-                                    accounts: model.state.accounts,
-                                    snapshot: false,
-                                    updatedAt: profile.updatedAt
-                                ) { model.showPayment(suggested: $0) }
-                            } else {
-                                BalancePage(
-                                    fio: profile.fio,
-                                    contract: profile.contract?.nilIfBlank ?? profile.login,
-                                    phone: profile.phone,
-                                    address: profile.address,
-                                    balance: BalanceResponse(balance: profile.balance, currency: profile.currency),
-                                    accounts: [],
-                                    snapshot: true,
-                                    updatedAt: profile.updatedAt,
-                                    onTopUp: nil
-                                )
-                            }
-                        }
-                        .tag(index)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                .onChange(of: pageIndex) { index in
-                    guard model.state.savedProfiles.indices.contains(index) else { return }
-                    let id = model.state.savedProfiles[index].id
-                    if id != model.state.activeProfileId { model.switchProfile(id: id) }
-                }
-                Text("\(pageIndex + 1) из \(model.state.savedProfiles.count)").font(.caption)
+                BalanceCarousel()
             } else {
                 BalancePage(
                     fio: nil, contract: nil, phone: nil, address: nil,
@@ -290,7 +256,7 @@ struct HomeView: View {
         case .pin:
             PinSettingsView()
         case .support:
-            SupportView()
+            SupportView(host: supportHost)
         }
     }
 
@@ -343,6 +309,106 @@ struct HomeView: View {
     private func profileBalance(_ profile: Profile) -> String {
         guard let balance = profile.balance?.nilIfBlank else { return "Баланс не загружен" }
         return [balance, profile.currency?.nilIfBlank].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+/// Карусель абонентов на вкладке «Баланс»: свайп, стрелки и синхронизация
+/// с фактически активным профилем.
+struct BalanceCarousel: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var pageIndex = 0
+
+    var body: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Button {
+                    guard pageIndex > 0 else { return }
+                    withAnimation { pageIndex -= 1 }
+                } label: {
+                    Image(systemName: "chevron.left").font(.title3)
+                }
+                .disabled(!movable || pageIndex <= 0)
+                .accessibilityLabel("Предыдущий абонент")
+                Spacer()
+                Text("\(pageIndex + 1) из \(model.state.savedProfiles.count)").font(.caption)
+                Spacer()
+                Button {
+                    guard pageIndex < model.state.savedProfiles.count - 1 else { return }
+                    withAnimation { pageIndex += 1 }
+                } label: {
+                    Image(systemName: "chevron.right").font(.title3)
+                }
+                .disabled(!movable || pageIndex >= model.state.savedProfiles.count - 1)
+                .accessibilityLabel("Следующий абонент")
+            }
+            TabView(selection: $pageIndex) {
+                ForEach(Array(model.state.savedProfiles.enumerated()), id: \.element.id) { index, profile in
+                    page(for: profile)
+                        .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            // Занятая сессия блокирует и свайп, и стрелки: смена абонента
+            // посреди оплаты или отправки оставила бы операцию чужому профилю.
+            .allowsHitTesting(!model.state.sessionBusy)
+            .onAppear { alignWithActive() }
+            .onChange(of: pageIndex) { index in handlePageSelected(index) }
+            .onChange(of: model.state.activeProfileId) { _ in alignWithActive() }
+            .onChange(of: model.state.sessionBusy) { _ in alignWithActive() }
+        }
+    }
+
+    private var movable: Bool { !model.state.sessionBusy }
+
+    @ViewBuilder private func page(for profile: Profile) -> some View {
+        if profile.id == model.state.activeProfileId {
+            BalancePage(
+                fio: model.state.profile?.fio?.nilIfBlank ?? profile.fio,
+                contract: profile.contract?.nilIfBlank ?? profile.login,
+                phone: model.state.profile?.phone?.nilIfBlank ?? profile.phone,
+                address: model.state.accounts.compactMap { $0.address?.nilIfBlank }.first ?? profile.address,
+                balance: model.state.balance,
+                accounts: model.state.accounts,
+                snapshot: false,
+                updatedAt: profile.updatedAt
+            ) { model.showPayment(suggested: $0) }
+        } else {
+            BalancePage(
+                fio: profile.fio,
+                contract: profile.contract?.nilIfBlank ?? profile.login,
+                phone: profile.phone,
+                address: profile.address,
+                balance: BalanceResponse(balance: profile.balance, currency: profile.currency),
+                accounts: [],
+                snapshot: true,
+                updatedAt: profile.updatedAt,
+                onTopUp: nil
+            )
+        }
+    }
+
+    /// Профиль меняем только после того, как пользователь сам перелистнул
+    /// карусель (стрелка или свайп). Смена activeId извне не должна
+    /// приниматься за жест. Если переключение не началось (занято, профиль
+    /// исчез) — возвращаем карусель на фактически активную страницу.
+    private func handlePageSelected(_ index: Int) {
+        guard model.state.savedProfiles.indices.contains(index) else { return }
+        let id = model.state.savedProfiles[index].id
+        guard id != model.state.activeProfileId else { return }
+        if !model.switchProfile(id: id) { alignWithActive() }
+    }
+
+    /// Активный профиль мог смениться из списка, уведомления или из-за ошибки
+    /// переключения — возвращаем карусель на фактически активную страницу.
+    private func alignWithActive() {
+        guard !model.state.sessionBusy else { return }
+        let profiles = model.state.savedProfiles
+        guard !profiles.isEmpty else { return }
+        let index = profiles.firstIndex { $0.id == model.state.activeProfileId }
+            ?? min(pageIndex, profiles.count - 1)
+        if index != pageIndex {
+            withAnimation { pageIndex = index }
+        }
     }
 }
 
@@ -487,6 +553,7 @@ struct NewsView: View {
 
 struct SupportView: View {
     @EnvironmentObject private var model: VidikonModel
+    @ObservedObject var host: SupportWebViewHost
     var body: some View {
         VStack(spacing: 12) {
             VStack(spacing: 8) {
@@ -502,76 +569,151 @@ struct SupportView: View {
             .padding(12)
             .background(VidikonPalette.card)
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            SupportWebView(profileKey: model.state.activeProfileId)
+            // Системного «назад» внутри вкладки нет: даём кнопку по истории WebView.
+            if host.canGoBack {
+                HStack {
+                    Button("Назад") { host.goBack() }
+                    Spacer()
+                }
+            }
+            SupportWebView(host: host, profileKey: model.state.activeProfileId)
         }
     }
 }
 
-struct SupportWebView: UIViewRepresentable {
-    var profileKey: String?
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = context.coordinator
-        view.allowsBackForwardNavigationGestures = true
-        context.coordinator.load(view, profileKey: profileKey)
-        return view
-    }
-    func updateUIView(_ view: WKWebView, context: Context) {
-        if context.coordinator.profileKey != profileKey {
-            context.coordinator.clear(view)
-            context.coordinator.load(view, profileKey: profileKey)
-        }
-    }
-    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.clear(view)
-    }
+/// Владелец WebView формы поддержки. Экземпляр переживает смену вкладок:
+/// SwiftUI отцепляет его из иерархии, но при возврате на «Помощь» форма
+/// возвращается без перезагрузки. Уничтожение с очисткой данных — при выходе
+/// из кабинета (см. destroy), смена абонента — с очисткой и перезагрузкой.
+@MainActor
+final class SupportWebViewHost: ObservableObject, WKNavigationDelegate {
+    @Published private(set) var canGoBack = false
+    private var view: WKWebView?
+    private var loadedProfileKey: String?
+    private let form = URL(string: "https://vidikon.tv/pismo/")!
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        var profileKey: String?
-        private let form = URL(string: "https://vidikon.tv/pismo/")!
-
-        func load(_ view: WKWebView, profileKey: String?) {
-            self.profileKey = profileKey
-            guard isSupportForm(form) else { return }
-            view.load(URLRequest(url: form))
-        }
-
-        func clear(_ view: WKWebView) {
-            view.stopLoading()
-            let store = WKWebsiteDataStore.default()
-            store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
-            view.evaluateJavaScript("document.body.innerHTML=''", completionHandler: nil)
-        }
-
-        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard action.targetFrame?.isMainFrame != false, let url = action.request.url else {
-                decisionHandler(.allow)
-                return
+    func ensure(profileKey: String?) -> WKWebView {
+        if let existing = view {
+            if loadedProfileKey != profileKey {
+                // Черновик, история и cookies прежнего абонента не должны
+                // достаться новому: чистим и загружаем форму заново.
+                clear(existing)
+                load(existing, profileKey: profileKey)
             }
-            let scheme = url.scheme?.lowercased() ?? ""
-            if scheme == "http" || scheme == "https" {
-                if isSupportForm(url) { decisionHandler(.allow) }
-                else {
-                    VidikonLinks.open(url.absoluteString)
-                    decisionHandler(.cancel)
-                }
-            } else if scheme == "tel" || scheme == "mailto" {
+            // onPageFinished при возврате на вкладку не будет: пересчитываем
+            // историю назад при каждом показе.
+            refreshCanGoBack(existing)
+            return existing
+        }
+        let configuration = WKWebViewConfiguration()
+        // Данные формы — только в памяти: на диске следа не остаётся.
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let created = WKWebView(frame: .zero, configuration: configuration)
+        created.navigationDelegate = self
+        created.allowsBackForwardNavigationGestures = true
+        view = created
+        load(created, profileKey: profileKey)
+        refreshCanGoBack(created)
+        return created
+    }
+
+    func goBack() {
+        guard let view, view.canGoBack else { return }
+        view.goBack()
+    }
+
+    /// Выход из кабинета: не оставляем персональные данные формы в cookies,
+    /// истории и DOM-хранилищах.
+    func destroy() {
+        guard let view else { return }
+        view.stopLoading()
+        clear(view)
+        view.removeFromSuperview()
+        view.navigationDelegate = nil
+        self.view = nil
+        loadedProfileKey = nil
+        canGoBack = false
+    }
+
+    private func load(_ view: WKWebView, profileKey: String?) {
+        loadedProfileKey = profileKey
+        guard isSupportForm(form) else { return }
+        view.load(URLRequest(url: form))
+    }
+
+    private func refreshCanGoBack(_ view: WKWebView) {
+        // @Published шлёт событие на любую запись: без проверки равенства
+        // updateUIView зациклился бы на каждом рендере.
+        let current = view.canGoBack
+        if canGoBack != current { canGoBack = current }
+    }
+
+    private func clear(_ view: WKWebView) {
+        view.stopLoading()
+        view.configuration.websiteDataStore.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
+        view.evaluateJavaScript("document.body.innerHTML=''", completionHandler: nil)
+    }
+
+    private func isSupportForm(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https"
+            && url.host?.caseInsensitiveCompare("vidikon.tv") == .orderedSame
+            && url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).caseInsensitiveCompare("pismo") == .orderedSame
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard action.targetFrame?.isMainFrame != false, let url = action.request.url else {
+            decisionHandler(.allow)
+            return
+        }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "http" || scheme == "https" {
+            if isSupportForm(url) { decisionHandler(.allow) }
+            else {
                 VidikonLinks.open(url.absoluteString)
                 decisionHandler(.cancel)
-            } else {
-                decisionHandler(.cancel)
             }
-        }
-
-        private func isSupportForm(_ url: URL) -> Bool {
-            url.scheme?.lowercased() == "https"
-                && url.host?.caseInsensitiveCompare("vidikon.tv") == .orderedSame
-                && url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).caseInsensitiveCompare("pismo") == .orderedSame
+        } else if scheme == "tel" || scheme == "mailto" {
+            VidikonLinks.open(url.absoluteString)
+            decisionHandler(.cancel)
+        } else {
+            // Неизвестные схемы (intent:, file:, javascript: и т. п.) не отдаём
+            // WebView и не запускаем как внешний переход.
+            decisionHandler(.cancel)
         }
     }
+
+    func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+        refreshCanGoBack(view)
+    }
+
+    func webView(_ view: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        refreshCanGoBack(view)
+    }
+
+    func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        refreshCanGoBack(view)
+    }
+}
+
+struct SupportWebView: UIViewRepresentable {
+    @ObservedObject var host: SupportWebViewHost
+    var profileKey: String?
+
+    func makeUIView(context: Context) -> WKWebView {
+        host.ensure(profileKey: profileKey)
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        host.ensure(profileKey: profileKey)
+    }
+    // dismantleUIView не переопределяем: экземпляр остаётся в host и вернётся
+    // при повторном открытии вкладки. Уничтожение — при выходе из кабинета.
 }
 
 enum VidikonLinks {

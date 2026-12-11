@@ -63,6 +63,41 @@ final class SessionRulesTests: XCTestCase {
         }
     }
 
+    private struct NetworkFailure: Error {}
+
+    /// Сетевой сбой повторного входа доходит до UI как обычная ошибка:
+    /// экран входа из-за плохой связи не открывается.
+    func testReauthenticatePropagatesNetworkError() async {
+        let gate = SessionGate()
+        do {
+            try await gate.reauthenticate(login: "user", password: "secret") {
+                throw NetworkFailure()
+            }
+            XCTFail("network error must propagate")
+        } catch is SessionExpiredError {
+            XCTFail("network error must not end the session")
+        } catch is NetworkFailure {
+            // Ожидаемо: ошибка проброшена вызывающему.
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+    }
+
+    /// Отказ кабинета по сохранённой паре по-прежнему закрывает сессию.
+    func testReauthenticateTreatsCredentialsFailureAsExpiry() async {
+        let gate = SessionGate()
+        do {
+            try await gate.reauthenticate(login: "user", password: "secret") {
+                .failure(message: "нет связи с кабинетом", passwordChanged: false)
+            }
+            XCTFail("credentials failure must end the session")
+        } catch is SessionExpiredError {
+            // Ожидаемо.
+        } catch {
+            XCTFail("unexpected \(error)")
+        }
+    }
+
     func testSingleLoadGeneration() {
         let gate = LoadGate()
         let first = gate.begin()

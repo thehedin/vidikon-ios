@@ -101,7 +101,7 @@ struct LockScreen: View {
                     .disabled(busy || pin.isEmpty)
             }
             if biometricReady {
-                Button("вход по fingerprint") { Task { await tryBiometric() } }.disabled(busy)
+                Button("вход по Face ID") { Task { await tryBiometric() } }.disabled(busy)
             }
             Button("Забыли PIN-код?") { confirmWipe = true }.disabled(busy)
         }
@@ -130,10 +130,13 @@ struct LockScreen: View {
 
     private func submit(_ candidate: String) {
         busy = true
-        let ok = PinStore().verify(pin: candidate)
-        busy = false
-        pin = ""
-        if ok { lock.unlock() } else { message = "Неверный PIN-код" }
+        Task {
+            // PBKDF2 на 120 000 итераций не должен подвешивать UI.
+            let ok = await Task.detached { PinStore().verify(pin: candidate) }.value
+            busy = false
+            pin = ""
+            if ok { lock.unlock() } else { message = "Неверный PIN-код" }
+        }
     }
 
     private func tryBiometric() async {

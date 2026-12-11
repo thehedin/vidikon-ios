@@ -150,6 +150,24 @@ func isValidIsoDate(_ value: String) -> Bool {
     return back.year == year && back.month == month && back.day == day
 }
 
+/// Период истории отправляем только валидными датами, «От» не позже «До».
+func historyPeriodValid(from: String, to: String) -> Bool {
+    isValidIsoDate(from) && isValidIsoDate(to) && from <= to
+}
+
+/// Границы выбора начала блокировки: с завтрашнего дня и не позже чем через
+/// 10 дней (те же, что у datepicker кабинета) — локальная полночь.
+func voluntaryStartDateRange(
+    today: Date = Date(),
+    calendar input: Calendar = .current
+) -> ClosedRange<Date> {
+    var calendar = input
+    let startOfToday = calendar.startOfDay(for: today)
+    let lower = calendar.date(byAdding: .day, value: 1, to: startOfToday) ?? startOfToday
+    let upper = calendar.date(byAdding: .day, value: Int(voluntaryMaxStartOffsetDays), to: startOfToday) ?? lower
+    return min(lower, upper)...max(lower, upper)
+}
+
 private extension String {
     func firstMatch(of pattern: String) -> [String]? {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }

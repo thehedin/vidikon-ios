@@ -179,10 +179,14 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
 
     private let requestTimeout: TimeInterval
     private let resourceTimeout: TimeInterval
+    /// Кабинет ходит без редиректов (политика безопасного адреса), страница
+    /// ВКонтакте — с ними (Android-версия: OkHttp следует редиректам по умолчанию).
+    private let followsRedirects: Bool
 
-    init(requestTimeout: TimeInterval, resourceTimeout: TimeInterval) {
+    init(requestTimeout: TimeInterval, resourceTimeout: TimeInterval, followsRedirects: Bool = false) {
         self.requestTimeout = requestTimeout
         self.resourceTimeout = resourceTimeout
+        self.followsRedirects = followsRedirects
         super.init()
         _ = session
     }
@@ -219,7 +223,7 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(nil)
+        completionHandler(followsRedirects ? request : nil)
     }
 
     func urlSession(
