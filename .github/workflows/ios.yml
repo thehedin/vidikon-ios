@@ -15,24 +15,38 @@ jobs:
       - name: Select Xcode 16
         run: |
           set -euo pipefail
-          if [ -d /Applications/Xcode_16.app ]; then
-            sudo xcode-select -s /Applications/Xcode_16.app
-          else
-            selected=""
-            for app in /Applications/Xcode_16*.app; do
-              if [ -d "$app" ]; then
-                selected="$app"
-                break
-              fi
-            done
-            if [ -z "$selected" ]; then
-              echo "Xcode 16 or newer was not found on the runner"
-              ls /Applications | grep -i xcode || true
-              exit 1
-            fi
-            sudo xcode-select -s "$selected"
+          selected="$(python3 - <<'PY'
+          import glob, os, subprocess
+          def version_key(path):
+              name = os.path.basename(path).replace(".app", "")
+              raw = name.replace("Xcode_", "").replace("Xcode", "0")
+              parts = []
+              for piece in raw.split("."):
+                  try:
+                      parts.append(int(piece))
+                  except ValueError:
+                      parts.append(0)
+              return parts
+          apps = sorted(glob.glob("/Applications/Xcode*.app"), key=version_key, reverse=True)
+          for app in apps:
+              xcodebuild = os.path.join(app, "Contents/Developer/usr/bin/xcodebuild")
+              if not os.path.exists(xcodebuild):
+                  continue
+              result = subprocess.run([xcodebuild, "-showsdks"], capture_output=True, text=True)
+              if "iphonesimulator" in result.stdout:
+                  print(app)
+                  break
+          PY
+          )"
+          if [ -z "$selected" ]; then
+            echo "No Xcode with an iOS Simulator SDK was found"
+            ls /Applications | grep -i xcode || true
+            exit 1
           fi
+          echo "Using $selected"
+          sudo xcode-select -s "$selected"
           xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install iOS platform and choose a simulator
         run: |
