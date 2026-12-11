@@ -74,7 +74,7 @@ enum RemoteImageCache {
             _ session: URLSession,
             task: URLSessionTask,
             willPerformHTTPRedirection response: HTTPURLResponse,
-            forRequest newRequest: URLRequest,
+            newRequest: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
             completionHandler(nil)
