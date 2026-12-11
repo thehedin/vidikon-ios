@@ -43,8 +43,15 @@ enum HomeSubScreen: String, Identifiable {
     }
 }
 
-struct CabinetUIState {
-    var loading = false
+/// Запрос перехода из уведомления: применяется после разблокировки,
+/// загрузки профилей и завершения текущих операций.
+struct NotificationOpenRequest: Equatable {
+    var tab: HomeTab
+    var profileId: String?
+    var id: Int
+}
+
+struct CabinetUIState {    var loading = false
     var message: String?
     var token: String?
     var balance: BalanceResponse?
@@ -110,6 +117,9 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
     @Published private(set) var security = SecuritySettings()
     @Published var tab: HomeTab = .balance
     @Published var subScreen: HomeSubScreen?
+    /// Тап по уведомлению: потребляется в VidikonRoot (см. task по id).
+    @Published private(set) var pendingNotification: NotificationOpenRequest? = nil
+    private var notificationRequestId = 0
 
     private var client = CabinetClient()
     private let profiles = ProfileStore()
@@ -795,9 +805,13 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
                 state.profileMessage = "Не удалось удалить профиль"
                 return
             }
+            // Состояние и уведомления абонента чистим под общим с фоновым
+            // движком локом: иначе параллельный синк успел бы показать
+            // уведомление удалённого абонента или записать его состояние заново.
+            VidikonLocks.notifications.lock()
             notifications.clearProfile(id)
             NotificationPoster.removeProfile(id)
-            state.savedProfiles = next.profiles
+            VidikonLocks.notifications.unlock()            state.savedProfiles = next.profiles
             state.activeProfileId = next.activeId
             if next.profiles.isEmpty {
                 wipeAll(success: "Профиль удалён")
@@ -838,6 +852,34 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         if value.master, !state.savedProfiles.isEmpty {
             engine.scheduleIfNeeded()
         }
+    }
+
+    /// Тап по уведомлению: вкладка и (если указан) абонент. Применение
+    /// отложено до снятия замка, чтения профилей и завершения операций.
+    func enqueueNotificationOpen(tab raw: String?, profileId: String?) {
+        notificationRequestId += 1
+        let tab: HomeTab
+        switch raw {
+        case NotificationPoster.tabNews: tab = .news
+        case NotificationPoster.tabPayments: tab = .payments
+        default: tab = .balance
+        }
+        pendingNotification = NotificationOpenRequest(
+            tab: tab,
+            profileId: profileId,
+            id: notificationRequestId
+        )
+    }
+
+    func applyNotificationTab(_ tab: HomeTab) {
+        subScreen = nil
+        self.tab = tab
+    }
+
+    /// Запрос применён потребителем — сбрасываем, чтобы после выхода
+    /// и повторного входа он не сработал снова.
+    func consumeNotification() {
+        pendingNotification = nil
     }
 
     func refreshSecurity() {
@@ -942,6 +984,8 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         state.savedProfiles = saved.profiles
         state.activeProfileId = saved.activeId
         state.message = nil
+        // После выхода расписание было отменено — успешный вход возвращает его.
+        engine.scheduleIfNeeded()
     }
 
     private func loseSession(_ message: String?) {
@@ -1075,10 +1119,16 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         }
         let store = ProfileStore()
         if let legacy = LegacyCredentialStore().load() {
-            if store.state().profiles.isEmpty {
-                _ = store.migrateLegacy(login: legacy.0, password: legacy.1)
+            if !store.state().profiles.isEmpty {
+                // Профили уже есть — легаси-пара больше не нужна.
+                _ = LegacyCredentialStore().clear()
+            } else if store.migrateLegacy(login: legacy.0, password: legacy.1) != nil {
+                // Миграция реально сохранилась — легаси можно стереть.
+                _ = LegacyCredentialStore().clear()
             }
-            _ = LegacyCredentialStore().clear()
+            // Иначе хранилище профилей нечитаемо или запись не удалась:
+            // единственную копию пароля не стираем — миграция повторится
+            // на следующем холодном старте.
         }
         return Startup(profiles: store.state(), wipeRecovered: false)
     }

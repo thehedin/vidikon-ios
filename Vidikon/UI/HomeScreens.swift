@@ -1,6 +1,32 @@
 import SwiftUI
 import WebKit
 
+import UIKit
+import SwiftUI
+
+/// Картинка новости из защищённого загрузчика (см. RemoteImageCache):
+/// при смене поста прежняя картинка не показывается.
+struct RemoteImageView: View {
+    let urlString: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFit()
+            } else {
+                Color.clear
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: 280)
+        .accessibilityLabel("Изображение новости")
+        .task(id: urlString) {
+            image = nil
+            image = await RemoteImageCache.load(urlString)
+        }
+    }
+}
+
 struct HomeView: View {
     @EnvironmentObject private var model: VidikonModel
     @State private var panelOpen = false
@@ -10,17 +36,29 @@ struct HomeView: View {
     @State private var loadedSubscreen: HomeSubScreen?
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if let sub = model.subScreen {
-                subHeader(sub)
-                subContent(sub)
-            } else {
-                messages
-                if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
-                Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
-                tabContent
-                tabBar
+        ZStack {
+            VStack(spacing: 0) {
+                header
+                if let sub = model.subScreen {
+                    subHeader(sub)
+                    subContent(sub)
+                } else {
+                    messages
+                    if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
+                    Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
+                    tabContent
+                    tabBar
+                }
+            }
+            // Оверлей загрузки поглощает касания: во время смены профиля тапы
+            // не должны доходить до кнопок — иначе оплата или подэкран
+            // открылись бы ещё не сменившемуся абоненту.
+            if model.state.loading || model.state.profileBusy {
+                ZStack {
+                    VidikonPalette.canvas.opacity(0.85)
+                    ProgressView()
+                }
+                .contentShape(Rectangle())
             }
         }
         .padding(.horizontal, 16)
@@ -46,6 +84,12 @@ struct HomeView: View {
             }
         }
         .onAppear { model.loadAll() }
+        .onChange(of: model.tab) { _ in
+            // Смена вкладки (в т.ч. из deep-link) закрывает подэкран:
+            // сбрасываем флаг автозагрузки, иначе повторное открытие
+            // подэкрана застряло бы на «Загружаем…».
+            loadedSubscreen = nil
+        }
         .onChange(of: model.subScreen) { screen in
             guard let screen, loadedSubscreen != screen else { return }
             switch screen {
@@ -285,7 +329,10 @@ struct HomeView: View {
     }
 
     private func closeSub() {
-        if model.state.paymentBusy || model.state.passwordChangeBusy || model.state.voluntaryBusy { return }
+        // Отправка или смена/добавление профиля в полёте: закрытие оставило бы
+        // busy висеть, а поздний ответ изменил бы уже другой экран.
+        if model.state.paymentBusy || model.state.passwordChangeBusy
+            || model.state.voluntaryBusy || model.state.profileBusy { return }
         if model.subScreen == .addProfile { model.clearProfileMessage() }
         model.subScreen = nil
         loadedSubscreen = nil
@@ -409,13 +456,7 @@ struct NewsView: View {
                         if !post.date.isEmpty { Text(post.date).font(.caption) }
                         postText(post)
                         ForEach(Array(post.images.prefix(2).enumerated()), id: \.offset) { _, url in
-                            if let imageURL = URL(string: url) {
-                                AsyncImage(url: imageURL) { phase in
-                                    if let image = phase.image { image.resizable().scaledToFit() }
-                                }
-                                .frame(maxWidth: .infinity, maxHeight: 280)
-                                .accessibilityLabel("Изображение новости")
-                            }
+                            RemoteImageView(urlString: url)
                         }
                     }
                     .padding(12)

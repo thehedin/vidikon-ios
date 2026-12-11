@@ -24,14 +24,34 @@ enum KeychainStore {
         return SecItemAdd(insert as CFDictionary, nil) == errSecSuccess
     }
 
-    static func read(service: String, account: String) -> Data? {
+    enum ReadResult {
+        case found(Data)
+        case missing
+        case failed
+    }
+
+    /// Чтение с различением «элемента нет» и «Keychain не читается»: для
+    /// fail-closed решений (замок PIN) и честных результатов мутаций.
+    static func readDetailed(service: String, account: String) -> ReadResult {
         var query = baseQuery(service: service, account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return data
+        switch status {
+        case errSecSuccess:
+            if let data = item as? Data { return .found(data) }
+            return .failed
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return .failed
+        }
+    }
+
+    static func read(service: String, account: String) -> Data? {
+        if case .found(let data) = readDetailed(service: service, account: account) { return data }
+        return nil
     }
 
     static func delete(service: String, account: String) -> Bool {
@@ -199,15 +219,16 @@ final class ProfileStore {
     }
 
     private func read() -> ProfileState? {
-        guard let data = KeychainStore.read(service: Self.service, account: account),
-              let raw = String(data: data, encoding: .utf8)
-        else {
-            if KeychainStore.read(service: Self.service, account: account) == nil {
-                return ProfileState()
-            }
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .found(let data):
+            guard let raw = String(data: data, encoding: .utf8) else { return nil }
+            return ProfileCodec.decodeOrNull(raw)
+        case .missing:
+            return ProfileState()
+        case .failed:
+            // Сбой Keychain ≠ «нет данных»: мутации откажутся, state() отдаст lastKnown.
             return nil
         }
-        return ProfileCodec.decodeOrNull(raw)
     }
 
     private func write(_ state: ProfileState) -> Bool {

@@ -320,6 +320,8 @@ enum NotificationPoster {
 
 final class NotificationEngine {
     private static var registered = false
+    private static var submittedThisLaunch = false
+    private static var cancelRequested = false
     private let state = NotificationStateStore()
     private let profiles = ProfileStore()
     private let legacy = LegacyCredentialStore()
@@ -335,26 +337,48 @@ final class NotificationEngine {
         }
     }
 
-    func scheduleIfNeeded() {
+    func scheduleIfNeeded(force: Bool = false) {
+        // Всё решение — синхронно под локом: cancel() не может проскочить
+        // «в окне» и вернуть таски после выхода (раньше решение принимал
+        // асинхронный callback getPendingTaskRequests, а лок уже был снят).
         VidikonLocks.schedule.lock()
         defer { VidikonLocks.schedule.unlock() }
         if WipeState.isPending() { return }
-        BGTaskScheduler.shared.getPendingTaskRequests { requests in
-            let pending = Set(requests.map(\.identifier))
-            let sameVersion = self.state.scheduleVersion == SyncSchedule.version
-            let alreadyQueued = pending.contains(SyncSchedule.refreshId) && pending.contains(SyncSchedule.processingId)
-            if sameVersion && alreadyQueued { return }
-            self.submit(SyncSchedule.refreshId)
-            self.submit(SyncSchedule.processingId)
-            self.state.scheduleVersion = SyncSchedule.version
+        guard hasSubscribers() else { return }
+        // Политика KEEP: таймер не сбрасываем на каждый вызов. Восстанавливаем
+        // после отмены (cancelRequested), после перезапуска процесса (BG-заявки
+        // перезагрузку не переживают) и при смене версии.
+        if !force, state.scheduleVersion == SyncSchedule.version, Self.submittedThisLaunch, !Self.cancelRequested {
+            return
         }
+        submit(SyncSchedule.refreshId)
+        submit(SyncSchedule.processingId)
+        if !force { state.scheduleVersion = SyncSchedule.version }
+        Self.submittedThisLaunch = true
+        Self.cancelRequested = false
     }
 
     func cancel() {
         VidikonLocks.schedule.lock()
+        defer { VidikonLocks.schedule.unlock() }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.refreshId)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.processingId)
-        VidikonLocks.schedule.unlock()
+        Self.cancelRequested = true
+    }
+
+    private func hasSubscribers() -> Bool {
+        !profiles.state().profiles.isEmpty || legacy.load() != nil
+    }
+
+    /// Вызывается под VidikonLocks.notifications: выход не начался и абонент
+    /// ещё существует (для новостей — есть хоть кто-то, ради кого проверять).
+    private func mayTouchState(profileId: String?) -> Bool {
+        if WipeState.isPending() { return false }
+        if let profileId {
+            if profileId == legacyProfileId { return legacy.load() != nil }
+            return profiles.state().profiles.contains { $0.id == profileId }
+        }
+        return hasSubscribers()
     }
 
     func runIfDue() async {
@@ -364,7 +388,9 @@ final class NotificationEngine {
     private func handle(_ task: BGTask) {
         let work = Task {
             await self.performSync()
-            self.scheduleIfNeeded()
+            // Выполнившаяся заявка потреблена системой: перезаявляем на
+            // следующий цикл, иначе фоновые проверки закончатся навсегда.
+            self.scheduleIfNeeded(force: true)
             task.setTaskCompleted(success: true)
         }
         task.expirationHandler = { work.cancel() }
@@ -453,12 +479,14 @@ final class NotificationEngine {
         let text = newsDigestText(fresh)
         Task {
             let shown = await NotificationPoster.showNews(text)
-            if shown {
-                VidikonLocks.notifications.lock()
-                self.markPostsSeen(posts)
-                self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-                VidikonLocks.notifications.unlock()
-            }
+            guard shown else { return }
+            VidikonLocks.notifications.lock()
+            defer { VidikonLocks.notifications.unlock() }
+            // Перепроверка под локом: пока баннер рисовался, мог начаться
+            // выход или исчезнуть последний абонент — тогда состояние не пишем.
+            guard mayTouchState(nil) else { return }
+            self.markPostsSeen(posts)
+            self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
         }
     }
 
@@ -475,11 +503,12 @@ final class NotificationEngine {
         let text = post.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return }
         Task {
-            if await NotificationPoster.showNews(text) {
-                VidikonLocks.notifications.lock()
-                self.markPostsSeen(posts)
-                VidikonLocks.notifications.unlock()
-            }
+            let shown = await NotificationPoster.showNews(text)
+            guard shown else { return }
+            VidikonLocks.notifications.lock()
+            defer { VidikonLocks.notifications.unlock() }
+            guard mayTouchState(nil) else { return }
+            self.markPostsSeen(posts)
         }
     }
 
@@ -535,26 +564,30 @@ final class NotificationEngine {
                 cycle: scoped.balanceNotifiedCycle,
                 notified: scoped.notifiedInsufficient
             )
-            if let shortfall = decision.shortfall {
-                let shown = await NotificationPoster.showInsufficientFunds(
+            var shown = false
+            if decision.shortfall != nil {
+                shown = await NotificationPoster.showInsufficientFunds(
                     profileId: id,
                     contract: contract,
                     address: address,
-                    shortfall: shortfall
+                    shortfall: decision.shortfall!
                 )
-                VidikonLocks.notifications.lock()
-                if shown && !WipeState.isPending() {
-                    scoped.notifiedInsufficient = decision.notified
-                    scoped.balanceNotifiedCycle = decision.cycle
-                    scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-                }
-                VidikonLocks.notifications.unlock()
-            } else {
-                VidikonLocks.notifications.lock()
-                scoped.notifiedInsufficient = decision.notified
+            }
+            let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
+            VidikonLocks.notifications.lock()
+            defer { VidikonLocks.notifications.unlock() }
+            // Перепроверка уже под локом: пока шли запросы, профиль могли
+            // удалить или начать полный выход.
+            if mayTouchState(id) {
+                // Метка времени — при успешно полученных данных, независимо
+                // от того, удалось ли показать баннер (иначе кабинет
+                // перезаходился бы при каждом BG-запуске).
+                // Маркер добавляется только если уведомление реально показано.
+                scoped.notifiedInsufficient = shown
+                    ? decision.notified
+                    : decision.notified.subtracting([marker])
                 scoped.balanceNotifiedCycle = decision.cycle
                 scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-                VidikonLocks.notifications.unlock()
             }
         }
         if runPayments, let paymentItems {
@@ -562,20 +595,24 @@ final class NotificationEngine {
                 seen: scoped.seenPaymentKeys,
                 baselineReady: scoped.paymentBaselineReady
             ))
+            var shown = true
             if let text = plan.text {
-                let shown = await NotificationPoster.showPayment(
+                shown = await NotificationPoster.showPayment(
                     profileId: id,
                     contract: contract,
                     address: address,
                     text: text
                 )
-                guard shown, !WipeState.isPending() else { return }
             }
             VidikonLocks.notifications.lock()
+            defer { VidikonLocks.notifications.unlock() }
+            guard mayTouchState(id) else { return }
+            // Уведомление не показано — платежи не помечаем увиденными
+            // и метку времени не ставим: попытка повторится в следующем запуске.
+            if !shown { return }
             scoped.seenPaymentKeys = plan.observation.seen
             scoped.paymentBaselineReady = plan.observation.baselineReady
             scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-            VidikonLocks.notifications.unlock()
         }
     }
 
