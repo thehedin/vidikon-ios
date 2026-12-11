@@ -10,9 +10,15 @@
 
 Нужен iPhone с iOS 16 или новее.
 
+Где взять файл сборки (Vidikon-unsigned.ipa):
+https://github.com/thehedin/vidikon-ios/releases/tag/latest
+Там всегда лежит самая свежая сборка (обновляется автоматически,
+файлы из релизов не устаревают).
+
 ------------------------------------------------------------
 ВАРИАНТ 1 (если есть Windows-ПК и кабель)
 ------------------------------------------------------------
+0. Скачать Vidikon-unsigned.ipa по ссылке выше (раздел Assets).
 1. Установить iTunes и iCloud с сайта Apple (НЕ из Microsoft Store):
    iTunes 64-bit: https://www.apple.com/itunes/download/win64
    iCloud:        https://updates.cdn-apple.com/2020/windows/001-39935-20200911-1A70AA56-F448-11EA-8CC0-99D41950005E/iCloudSetup.exe
@@ -20,7 +26,7 @@
 2. Установить Sideloadly с официального сайта: https://sideloadly.io/
    (качивать только с этого сайта!)
 3. Подключить iPhone кабелем. На телефоне нажать «Доверять этому компьютеру».
-4. Открыть Sideloadly, перетащить в окно файл Vidikon-unsigned.ipa,
+4. Открыть Sideloadly, перетащить в окно скачанный Vidikon-unsigned.ipa,
    ввести свой Apple ID и пароль, нажать Start (при двухфакторной защите
    подтвердить код). Дождаться окончания установки.
 5. На iPhone:
