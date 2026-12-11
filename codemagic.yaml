@@ -92,7 +92,7 @@ workflows:
             "**Видикон — личный кабинет для iPhone**" \
             "" \
             "Неподписанная сборка для установки на iPhone через Sideloadly или AltStore." \
-            "Пошаговая инструкция — [Инструкция-проверка.txt](https://github.com/${REPO}/blob/main/dist/Инструкция-проверка.txt)." \
+            "Пошаговая инструкция — [INSTALL.md](https://github.com/${REPO}/blob/main/INSTALL.md)." \
             "" \
             "- Версия: ${VERSION:-0.2.0}" \
             "- Сборка: ${BUILD_NUMBER:-?}" \
