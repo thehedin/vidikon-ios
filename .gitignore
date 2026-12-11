@@ -9,3 +9,9 @@ xcuserdata/
 
 probe/
 backup/
+*.ipa
+*.mobileprovision
+*.p12
+*.cer
+*.crt
+.env
