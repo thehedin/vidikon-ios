@@ -1,0 +1,57 @@
+workflows:
+  vidikon-ios:
+    name: Vidikon iOS build and test
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build and test on simulator
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          SIM_ID=$(python3 - <<'PY'
+          import json, subprocess
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
+          )
+          data = json.loads(raw)
+          preferred, fallback = [], []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for device in devices:
+                  if not device.get("isAvailable", True):
+                      continue
+                  name = device.get("name", "")
+                  if not name.startswith("iPhone"):
+                      continue
+                  (preferred if name == "iPhone 16" else fallback).append(device["udid"])
+          result = preferred or fallback
+          print(result[0] if result else "")
+          PY
+          )
+          if [ -z "$SIM_ID" ]; then
+            echo "No iPhone simulator found"
+            xcrun simctl list devices available
+            exit 1
+          fi
+          echo "Using simulator $SIM_ID"
+          xcodebuild build \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination "id=$SIM_ID" \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          xcodebuild test \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination "id=$SIM_ID" \
+            -derivedDataPath build \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+    artifacts:
+      - build/Build/Products/Debug-iphonesimulator/Vidikon.app
+    publishing: {}
