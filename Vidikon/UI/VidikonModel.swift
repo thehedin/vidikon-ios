@@ -51,7 +51,8 @@ struct NotificationOpenRequest: Equatable {
     var id: Int
 }
 
-struct CabinetUIState {    var loading = false
+struct CabinetUIState {
+    var loading = false
     var message: String?
     var token: String?
     var balance: BalanceResponse?
@@ -811,7 +812,8 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
             VidikonLocks.notifications.lock()
             notifications.clearProfile(id)
             NotificationPoster.removeProfile(id)
-            VidikonLocks.notifications.unlock()            state.savedProfiles = next.profiles
+            VidikonLocks.notifications.unlock()
+            state.savedProfiles = next.profiles
             state.activeProfileId = next.activeId
             if next.profiles.isEmpty {
                 wipeAll(success: "Профиль удалён")
