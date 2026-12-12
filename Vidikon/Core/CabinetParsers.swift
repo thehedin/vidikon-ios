@@ -631,11 +631,12 @@ private func jsonFlexibleString(_ value: Any?, nested: String) -> String? {
 func parseTariffChangeAccounts(_ html: String) -> [TariffChangeAccount] {
     guard let doc = Soup.parse(html) else { return [] }
     var accounts: [TariffChangeAccount] = []
-    for row in doc.select("tr[class*=tariff-changing-vgroups]") {
-        let classAttr = row.attr("class")
+    guard let rows = try? doc.select("tr[class*=tariff-changing-vgroups]") else { return [] }
+    for row in rows {
+        let classAttr = row.attrText("class")
         guard let vgid = classAttr.firstGroup(#"tariff-changing-vgroups-(\d+)"#) else { continue }
         guard let link = row.first("a[href*=tariffChanging]") else { continue }
-        let cells = row.select("td")
+        guard let cells = try? row.select("td") else { continue }
         accounts.append(TariffChangeAccount(
             vgid: vgid,
             account: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
@@ -650,11 +651,12 @@ func parseTariffChangeAccounts(_ html: String) -> [TariffChangeAccount] {
 func parseTariffOptions(_ html: String) -> [TariffOption] {
     guard let doc = Soup.parse(html) else { return [] }
     var options: [TariffOption] = []
-    for row in doc.select("tr:has(a[href*=tariffChanging])") {
+    guard let rows = try? doc.select("tr:has(a[href*=tariffChanging])") else { return [] }
+    for row in rows {
         guard let link = row.first("a[href*=tariffChanging]") else { continue }
-        let href = link.attr("href")
+        let href = link.attrText("href")
         guard let tarid = href.firstGroup(#"tarid%5D=(\d+)"#) else { continue }
-        let cells = row.select("td")
+        guard let cells = try? row.select("td") else { continue }
         options.append(TariffOption(
             tarid: tarid,
             name: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
