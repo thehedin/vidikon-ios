@@ -689,12 +689,6 @@ struct PinSettingsView: View {
                 if let error {
                     Text(error).font(.caption).foregroundStyle(VidikonPalette.error)
                 }
-                if (item == .disable || item == .change), model.security.biometricEnabled {
-                    Button("Подтвердить отпечатком или лицом") {
-                        Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
-                    }
-                    .buttonStyle(.bordered)
-                }
                 // Своё цифровое поле: клавиатура устройства не вызывается,
                 // четыре цифры подтверждаются сами, без кнопки.
                 PinPad { appendDigit($0) } onDelete: { deleteDigit() }
