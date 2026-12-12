@@ -639,11 +639,9 @@ struct PinSettingsView: View {
                     .foregroundStyle(VidikonPalette.onSurfaceVariant)
             }
             }
-            // Затемнение до самых краёв экрана и тап мимо карточки закрывают
-            // диалог (без компенсации полей затемнение выглядело обрубленным).
+            // Невидимый слой: тап мимо карточки закрывает диалог (затемнения нет).
             if dialog != nil {
-                Rectangle()
-                    .fill(Color.black.opacity(0.3))
+                Color.clear
                     .contentShape(Rectangle())
                     .padding(.horizontal, -16)
                     .ignoresSafeArea()
