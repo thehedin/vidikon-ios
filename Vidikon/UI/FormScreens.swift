@@ -314,6 +314,8 @@ struct PasswordChangeView: View {
 }
 
 struct TariffView: View {
+    @EnvironmentObject private var model: VidikonModel
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -324,10 +326,15 @@ struct TariffView: View {
                     Text("Чтобы оставить заявку ")
                     Button("звоните") { VidikonLinks.open("tel:+74912709709") }.buttonStyle(.bordered)
                 }
-                Button("Изменить") { model.openTariffList() }
-                    .buttonStyle(.bordered)
+                // Кнопка появляется, только если кабинет подтвердил доступность
+                // смены тарифа для этого аккаунта (step=1 вернул учётные записи).
+                if model.state.tariffAvailable == true {
+                    Button("Изменить") { model.openTariffList() }
+                        .buttonStyle(.bordered)
+                }
             }
         }
+        .task { model.checkTariffAvailability() }
     }
 }
 
