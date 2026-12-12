@@ -339,8 +339,6 @@ struct HomeView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-            // Кнопки во всю ширину экрана, как в Android-версии.
-            .padding(.horizontal, -16)
         case .services:
             ServicesView()
         case .news:
@@ -636,7 +634,6 @@ struct ServicesView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
-                .padding(.horizontal, -16)
                 if model.state.accounts.isEmpty {
                     Text("Услуг не найдено").frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -666,7 +663,6 @@ struct NewsView: View {
                     Text("Настройка рассылок").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .padding(.horizontal, -16)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
                     Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
