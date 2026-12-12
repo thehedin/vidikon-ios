@@ -108,34 +108,52 @@ struct PaymentHistoryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Период истории").font(.headline)
-                DatePicker("От", selection: $from, displayedComponents: .date)
-                DatePicker("До", selection: $to, displayedComponents: .date)
-                Button("Показать") {
-                    model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
+            VStack(alignment: .leading, spacing: 8) {
+                // Карточка периода — как в Android-версии: заголовок, два поля
+                // дат рядом и кнопка «Показать» на всю ширину.
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Период истории").font(.subheadline.weight(.semibold))
+                    HStack(spacing: 8) {
+                        DatePicker("От", selection: $from, displayedComponents: .date)
+                        DatePicker("До", selection: $to, displayedComponents: .date)
+                    }
+                    Button("Показать") {
+                        model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                    .disabled(!historyPeriodValid(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to)))
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!historyPeriodValid(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to)))
-                Text("История платежей").font(.headline)
+                .padding(12)
+                .background(VidikonPalette.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text("История платежей").font(.subheadline.weight(.semibold))
                 if model.state.payments.isEmpty { Text("Платежей не найдено").font(.caption) }
                 ForEach(Array(model.state.payments.enumerated()), id: \.offset) { _, payment in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                        Text("\(payment.date ?? "") — \(payment.amount ?? "")").font(.body.weight(.medium))
                         Text(payment.status ?? "").font(.caption)
                         if let method = payment.method { Text(method).font(.caption) }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(VidikonPalette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
-                Text("История обещанных платежей").font(.headline)
+                Text("История обещанных платежей").font(.subheadline.weight(.semibold))
                 if model.state.promisedPayments.isEmpty { Text("Обещанных платежей не найдено").font(.caption) }
                 ForEach(Array(model.state.promisedPayments.enumerated()), id: \.offset) { _, payment in
                     VStack(alignment: .leading) {
-                        Text("\(payment.date ?? "") — \(payment.amount ?? "")")
+                        Text("\(payment.date ?? "") — \(payment.amount ?? "")").font(.body.weight(.medium))
                         if let until = payment.validUntil { Text("Действует до: \(until)").font(.caption) }
                         if let fee = payment.fee { Text("Комиссия: \(fee)").font(.caption) }
                         if let who = payment.operatorName { Text("Кто оформил: \(who)").font(.caption) }
                         if let status = payment.status { Text("Статус: \(status)").font(.caption) }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(VidikonPalette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
             }
         }
