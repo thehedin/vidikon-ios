@@ -105,6 +105,83 @@ struct PromisedPaymentView: View {
     }
 }
 
+/// Поле даты в стиле Android-версии: рамка, подпись и иконка календаря.
+/// Тап открывает лист с графическим календарём и кнопками «ОК»/«Отмена»
+/// (аналог DatePickerDialog).
+struct DateField: View {
+    let label: String
+    @Binding var date: Date
+    @State private var pickerShown = false
+
+    var body: some View {
+        Button { pickerShown = true } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(label).font(.caption2).foregroundStyle(VidikonPalette.onSurfaceVariant)
+                    Text(Self.iso(date))
+                }
+                Spacer()
+                Image(systemName: "calendar")
+                    .foregroundStyle(VidikonPalette.primary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(VidikonPalette.outline, lineWidth: 1)
+        )
+        .sheet(isPresented: $pickerShown) {
+            DateSheet(initial: date) { date = $0 }
+        }
+    }
+
+    private static func iso(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+}
+
+/// Календарь в листе: черновик даты применяется только по «ОК», «Отмена»
+/// закрывает без изменений — как в Android-версии.
+private struct DateSheet: View {
+    let initial: Date
+    let onDone: (Date) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Date
+
+    init(initial: Date, onDone: @escaping (Date) -> Void) {
+        self.initial = initial
+        self.onDone = onDone
+        _draft = State(initialValue: initial)
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            DatePicker("", selection: $draft, displayedComponents: .date)
+                .datePickerStyle(.graphical)
+                .labelsHidden()
+            HStack(spacing: 12) {
+                Spacer()
+                Button("ОК") {
+                    onDone(draft)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Отмена", role: .cancel) { dismiss() }
+            }
+            .padding(.horizontal)
+            .padding(.bottom)
+        }
+        .presentationDetents([.medium])
+    }
+}
+
 struct PaymentHistoryView: View {
     @EnvironmentObject private var model: VidikonModel
     @State private var from = Date()
@@ -118,18 +195,13 @@ struct PaymentHistoryView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Период истории").font(.subheadline.weight(.semibold))
                     HStack(spacing: 8) {
-                        // Свои подписи над полями: у компактного датапикера
-                        // встроенная подпись создаёт большой зазор до значения.
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("От").font(.caption).foregroundStyle(VidikonPalette.onSurfaceVariant)
-                            DatePicker("", selection: $from, displayedComponents: .date)
-                                .labelsHidden()
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("До").font(.caption).foregroundStyle(VidikonPalette.onSurfaceVariant)
-                            DatePicker("", selection: $to, displayedComponents: .date)
-                                .labelsHidden()
-                        }
+                        // Оба поля заполняют свои половины: «От» прижат к
+                        // левому краю карточки, «До» — к правому, как в
+                        // Android-версии (OutlinedTextField с weight 1f).
+                        DateField(label: "От", date: $from)
+                            .frame(maxWidth: .infinity)
+                        DateField(label: "До", date: $to)
+                            .frame(maxWidth: .infinity)
                     }
                     Button("Показать") {
                         model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
