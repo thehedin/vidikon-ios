@@ -298,18 +298,18 @@ struct HomeView: View {
             }
         case .payments:
             VStack(alignment: .leading, spacing: 12) {
-                Button("Оплатить") { model.showPayment(suggested: nil) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                Button("Обещанный платеж") { model.subScreen = .promised }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                Button("История платежей") { model.subScreen = .history }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
+                Button { model.showPayment(suggested: nil) } label: {
+                    Text("Оплатить").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button { model.subScreen = .promised } label: {
+                    Text("Обещанный платеж").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button { model.subScreen = .history } label: {
+                    Text("История платежей").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
             }
             // Кнопки во всю ширину экрана, как в Android-версии.
             .padding(.horizontal, -16)
@@ -593,18 +593,18 @@ struct ServicesView: View {
             VStack(spacing: 12) {
                 // Кнопки во всю ширину экрана, как в Android-версии.
                 VStack(spacing: 12) {
-                    Button("Изменение пароля") { model.subScreen = .password }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                    Button("Смена тарифного плана") { model.subScreen = .tariff }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                    Button("Добровольная блокировка") { model.subScreen = .voluntary }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
+                    Button { model.subScreen = .password } label: {
+                        Text("Изменение пароля").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button { model.subScreen = .tariff } label: {
+                        Text("Смена тарифного плана").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button { model.subScreen = .voluntary } label: {
+                        Text("Добровольная блокировка").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
                 .padding(.horizontal, -16)
                 if model.state.accounts.isEmpty {
@@ -632,11 +632,11 @@ struct NewsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Button("Настройка рассылок") { model.subScreen = .notifications }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, -16)
+                Button { model.subScreen = .notifications } label: {
+                    Text("Настройка рассылок").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .padding(.horizontal, -16)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
                     Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
@@ -690,25 +690,25 @@ struct SupportView: View {
                         Text("Позвоните нам")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                 }
                 HStack(spacing: 8) {
                     Button { model.openExternal("https://t.me/vidikonbot_bot") } label: {
                         Text("Чат в Telegram")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                     Button { model.openExternal("https://max.ru/id6231037545_bot") } label: {
                         Text("Чат в Max")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                 }
             }
             .padding(12)

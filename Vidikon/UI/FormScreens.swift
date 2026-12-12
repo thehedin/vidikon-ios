@@ -38,12 +38,13 @@ struct PaymentFormView: View {
                     if let message = model.state.paymentMessage {
                         Text(message).foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
                     }
-                    Button(model.state.paymentBusy ? "Отправка…" : "Оплатить") {
+                    Button {
                         model.submitPayment(sum: sum, email: emailTrimmed) { url in model.openExternal(url) }
+                    } label: {
+                        Text(model.state.paymentBusy ? "Отправка…" : "Оплатить")
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
                     .disabled(!canPay || model.state.paymentBusy)
                 }
             }
@@ -93,11 +94,14 @@ struct PromisedPaymentView: View {
                     if let message = model.state.paymentMessage {
                         Text(message).foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
                     }
-                    Button(model.state.paymentBusy ? "Отправка…" : "Оплатить") { model.submitPromised(sum: sum) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                        .disabled(!canPay || model.state.paymentBusy || model.state.paymentMessageSuccess)
+                    Button {
+                        model.submitPromised(sum: sum)
+                    } label: {
+                        Text(model.state.paymentBusy ? "Отправка…" : "Оплатить")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canPay || model.state.paymentBusy || model.state.paymentMessageSuccess)
                 }
             }
             .onAppear { if sum.isEmpty { sum = info.recommendedAmount ?? "" } }
@@ -203,12 +207,12 @@ struct PaymentHistoryView: View {
                         DateField(label: "До", date: $to)
                             .frame(maxWidth: .infinity)
                     }
-                    Button("Показать") {
+                    Button {
                         model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
+                    } label: {
+                        Text("Показать").frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
                     .disabled(!historyPeriodValid(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to)))
                 }
                 .padding(12)
@@ -278,7 +282,7 @@ struct PasswordChangeView: View {
                 if let newError { Text(newError).font(.caption).foregroundStyle(VidikonPalette.error) }
                 SecureField("Подтверждение пароля", text: $confirm).textFieldStyle(.roundedBorder)
                 if let confirmError { Text(confirmError).font(.caption).foregroundStyle(VidikonPalette.error) }
-                Button("Сменить") {
+                Button {
                     currentError = nil
                     newError = nil
                     confirmError = nil
@@ -286,10 +290,10 @@ struct PasswordChangeView: View {
                     else if newPassword != confirm { confirmError = "Пароли не совпадают" }
                     else if current != (model.state.sessionPassword ?? "") { currentError = "Неверный пароль" }
                     else { model.changePasswordInSession(current: current, newPassword: newPassword, confirm: confirm) }
+                } label: {
+                    Text("Сменить").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .frame(maxWidth: .infinity)
                 .disabled(model.state.passwordChangeBusy || model.state.passwordChangeForm == nil || current.isEmpty || newPassword.isEmpty || confirm.isEmpty)
                 if let message = model.state.passwordChangeMessage {
                     Text(message).foregroundStyle(VidikonPalette.error)
@@ -334,13 +338,13 @@ struct AddProfileView: View {
                 SecureField("Пароль", text: $password)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: password) { _ in model.clearProfileMessage() }
-                Button("Добавить") {
+                Button {
                     submitted = true
                     model.addProfile(login: login, password: password)
+                } label: {
+                    Text("Добавить").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .frame(maxWidth: .infinity)
                 .disabled(model.state.profileBusy || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
                 if model.state.profileBusy {
                     HStack {
@@ -426,13 +430,14 @@ struct NotificationSettingsView: View {
                     }
                 }
                 .padding(.leading, 32)
-                Button("Проверить уведомления") {
+                Button {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
+                } label: {
+                    Text("Проверить уведомления").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
                 .padding(.top, 4)
                 .disabled(!masterOn)
                 Text("Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе").font(.caption)
@@ -495,12 +500,12 @@ struct VoluntaryBlockView: View {
                     }
                     Text("Конец действия блокировки: \(endText)")
                     Text("Будет израсходовано: 1 блокировка").font(.caption)
-                    Button("Назначить блокировку") {
+                    Button {
                         model.submitVoluntary(start: startText, end: endText, days: days)
+                    } label: {
+                        Text("Назначить блокировку").frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
                     .disabled(model.state.voluntaryBusy || !allowed)
                     Text("Запланированные блокировки").font(.headline)
                     if form.scheduled.isEmpty { Text("Нет результатов.").font(.caption) }
@@ -607,14 +612,14 @@ struct PinSettingsView: View {
                     }
                 }
                 if settings.enabled {
-                    Button("Изменить PIN-код") { open(.change) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
-                    Button("Забыли PIN-код?") { open(.wipe) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
-                        .frame(maxWidth: .infinity)
+                    Button { open(.change) } label: {
+                        Text("Изменить PIN-код").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    Button { open(.wipe) } label: {
+                        Text("Забыли PIN-код?").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
                 }
                 if storageError {
                     Text("Не удалось сохранить настройку. Попробуйте ещё раз.")
@@ -653,14 +658,16 @@ struct PinSettingsView: View {
                     PinPad { appendDigit($0) } onDelete: { deleteDigit() }
                 }
                 HStack(spacing: 12) {
-                    Button("Отмена") { dialog = nil }
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                    Button(primaryLabel(item)) { primaryAction(item) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(item == .wipe ? VidikonPalette.error : VidikonPalette.primary)
-                        .frame(maxWidth: .infinity)
-                        .disabled(primaryDisabled(item))
+                    Button { dialog = nil } label: {
+                        Text("Отмена").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    Button { primaryAction(item) } label: {
+                        Text(primaryLabel(item)).frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(item == .wipe ? VidikonPalette.error : VidikonPalette.primary)
+                    .disabled(primaryDisabled(item))
                 }
             }
             .padding(20)

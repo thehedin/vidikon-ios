@@ -233,10 +233,13 @@ struct LoginView: View {
                 Text("Вход в личный кабинет").font(.title2)
                 TextField("Логин", text: $login).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
                 SecureField("Пароль", text: $password).textFieldStyle(.roundedBorder)
-                Button("Войти") { model.login(login, password: password) }
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
-                    .disabled(model.state.loading || model.state.wipePending || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+                Button {
+                    model.login(login, password: password)
+                } label: {
+                    Text("Войти").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.state.loading || model.state.wipePending || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
                 if model.state.loading { ProgressView() }
                 if let success = model.state.successMessage { MessageCard(text: success, error: false) }
                 if let message = model.state.message { MessageCard(text: message, error: true) }
@@ -288,11 +291,13 @@ struct ForcePasswordView: View {
                 }
                 SecureField("Новый пароль", text: $newPassword).textFieldStyle(.roundedBorder)
                 SecureField("Подтверждение пароля", text: $confirm).textFieldStyle(.roundedBorder)
-                Button("Сменить пароль") {
+                Button {
                     localError = nil
                     if newPassword.count < 6 { localError = "Пароль не должен быть меньше 6 символов" }
                     else if newPassword != confirm { localError = "Пароли не совпадают" }
                     else { model.changeForcedPassword(newPassword: newPassword, confirm: confirm) }
+                } label: {
+                    Text("Сменить пароль").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(model.state.loading || newPassword.isEmpty || confirm.isEmpty)
