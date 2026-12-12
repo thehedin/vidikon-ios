@@ -215,4 +215,33 @@ final class CabinetParserTests: XCTestCase {
         XCTAssertFalse(expired is PasswordChangeRequiredError)
         XCTAssertFalse(required is SessionExpiredError)
     }
+
+    func testParsesTariffChangeAccounts() throws {
+        let accounts = parseTariffChangeAccounts(try Fixtures.html("tariff_step1"))
+        XCTAssertEqual(accounts.count, 1)
+        XCTAssertEqual(accounts.first?.vgid, "62001")
+        XCTAssertEqual(accounts.first?.account, "v_10.0.0.2:1")
+        XCTAssertEqual(accounts.first?.currentTariff, "Интернет-100")
+        XCTAssertEqual(accounts.first?.fee, "500,00 руб.")
+    }
+
+    func testParsesTariffOptions() throws {
+        let options = parseTariffOptions(try Fixtures.html("tariff_step2"))
+        XCTAssertEqual(options.count, 2)
+        XCTAssertEqual(options.first?.tarid, "720")
+        XCTAssertEqual(options.first?.name, "Интернет-400")
+        XCTAssertTrue(options.first?.description.contains("Интернет 400 Мбит") == true)
+        XCTAssertEqual(options.first?.fee, "670,00 руб.")
+        XCTAssertEqual(options.last?.tarid, "722")
+        XCTAssertEqual(options.last?.name, "Интернет-700")
+    }
+
+    func testParsesTariffChangeInfo() throws {
+        let parsed = try XCTUnwrap(parseTariffChangeInfo(try Fixtures.html("tariff_step3")))
+        XCTAssertEqual(parsed.vgid, "62001")
+        XCTAssertEqual(parsed.tarid, "722")
+        XCTAssertEqual(parsed.account, "v_10.0.0.2:1")
+        XCTAssertEqual(parsed.tariff, "Интернет-700")
+        XCTAssertEqual(parsed.defaultDate, "2027-01-01")
+    }
 }
