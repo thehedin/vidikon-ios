@@ -639,11 +639,13 @@ struct PinSettingsView: View {
                     .foregroundStyle(VidikonPalette.onSurfaceVariant)
             }
             }
-            // Затемнение и тап мимо карточки закрывают диалог.
+            // Затемнение до самых краёв экрана и тап мимо карточки закрывают
+            // диалог (без компенсации полей затемнение выглядело обрубленным).
             if dialog != nil {
                 Rectangle()
-                    .fill(Color.black.opacity(0.25))
+                    .fill(Color.black.opacity(0.3))
                     .contentShape(Rectangle())
+                    .padding(.horizontal, -16)
                     .ignoresSafeArea()
                     .onTapGesture { dialog = nil }
                     .accessibilityLabel("Закрыть")
