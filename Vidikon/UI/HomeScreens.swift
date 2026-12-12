@@ -35,7 +35,7 @@ struct HomeView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
+            VStack(spacing: 12) {
                 header
                 if let sub = model.subScreen {
                     subHeader(sub)
@@ -128,19 +128,29 @@ struct HomeView: View {
     private var header: some View {
         HStack {
             if model.subScreen == nil, model.tab == .balance {
-                Button("+") {
+                Button {
                     panelOpen = false
                     model.clearProfileMessage()
                     model.subScreen = .addProfile
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.title3.weight(.semibold))
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(VidikonPalette.card))
                 }
-                .font(.title2)
+                .buttonStyle(.plain)
                 .disabled(model.state.sessionBusy || model.state.savedProfiles.count >= ProfileRules.maxProfiles)
                 .accessibilityLabel(model.state.savedProfiles.count >= ProfileRules.maxProfiles ? "Достигнут лимит договоров" : "Добавить договор")
                 Spacer()
                 if model.state.savedProfiles.count >= 2 {
                     Button { panelOpen.toggle() } label: {
-                        Image(systemName: "chevron.down").rotationEffect(.degrees(panelOpen ? 180 : 0))
+                        Image(systemName: "chevron.down")
+                            .font(.body.weight(.semibold))
+                            .rotationEffect(.degrees(panelOpen ? 180 : 0))
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(VidikonPalette.card))
                     }
+                    .buttonStyle(.plain)
                     .disabled(model.state.sessionBusy)
                     .accessibilityLabel(panelOpen ? "Скрыть список абонентов" : "Список абонентов")
                 }
@@ -148,7 +158,9 @@ struct HomeView: View {
             } else {
                 Spacer()
             }
-            Button("Выйти") { confirmLogout = true }.disabled(model.state.sessionBusy)
+            Button { confirmLogout = true } label: { Text("Выйти") }
+                .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
+                .disabled(model.state.sessionBusy)
         }
         .overlay(alignment: .top) {
             if panelOpen, model.subScreen == nil { profilePanel }
@@ -191,7 +203,7 @@ struct HomeView: View {
             }
         }
         .padding(8)
-        .background(.white)
+        .background(VidikonPalette.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .shadow(radius: 6)
     }
@@ -204,11 +216,11 @@ struct HomeView: View {
             if let profileMessage = model.state.profileMessage { MessageCard(text: profileMessage, error: true) }
             if let error = model.state.message {
                 HStack {
-                    Text(error)
+                    Text(error).foregroundStyle(VidikonPalette.onErrorContainer)
                     Spacer()
                     Button("Скрыть") { model.clearMessage() }
                 }
-                .padding(8)
+                .padding(12)
                 .background(VidikonPalette.errorFill)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
             }
@@ -251,10 +263,16 @@ struct HomeView: View {
                 ) { model.showPayment(suggested: $0) }
             }
         case .payments:
-            VStack(spacing: 8) {
-                Button("Оплатить") { model.showPayment(suggested: nil) }.buttonStyle(.borderedProminent)
-                Button("Обещанный платеж") { model.subScreen = .promised }.buttonStyle(.bordered)
-                Button("История платежей") { model.subScreen = .history }.buttonStyle(.bordered)
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Оплатить") { model.showPayment(suggested: nil) }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("Обещанный платеж") { model.subScreen = .promised }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("История платежей") { model.subScreen = .history }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
             }
         case .services:
             ServicesView()
@@ -268,21 +286,59 @@ struct HomeView: View {
     }
 
     private var tabBar: some View {
-        HStack {
-            ForEach(HomeTab.allCases) { tab in
-                Button(tab.tabLabel) { model.tab = tab; panelOpen = false }
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .foregroundStyle(model.tab == tab ? VidikonPalette.primary : VidikonPalette.ink)
+        // Нижняя навигация как в Android-версии: иконка + подпись,
+        // у выбранной вкладки капсула-подложка за иконкой.
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Color.gray.opacity(0.28))
+                .frame(height: 0.5)
+                .padding(.horizontal, -16)
+            HStack(spacing: 0) {
+                ForEach(HomeTab.allCases) { tab in
+                    Button {
+                        model.tab = tab
+                        panelOpen = false
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: tab.tabIcon)
+                                .font(.system(size: 19))
+                                .frame(width: 56, height: 28)
+                                .background {
+                                    if model.tab == tab {
+                                        Capsule().fill(VidikonPalette.secondaryContainer)
+                                    }
+                                }
+                                .foregroundStyle(model.tab == tab
+                                    ? VidikonPalette.onSecondaryContainer
+                                    : VidikonPalette.onSurfaceVariant)
+                            Text(tab.tabLabel)
+                                .font(.system(size: 11.5))
+                                .lineLimit(1)
+                                .foregroundStyle(model.tab == tab
+                                    ? VidikonPalette.ink
+                                    : VidikonPalette.onSurfaceVariant)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
+            .padding(.top, 8)
+            .padding(.bottom, 6)
         }
-        .padding(.vertical, 8)
     }
 
     private func subHeader(_ sub: HomeSubScreen) -> some View {
         HStack {
-            Button("Назад") { closeSub() }.font(.title3)
+            Button { closeSub() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Назад")
+                }
+            }
+            .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
             Text(sub.title).font(.title3)
             Spacer()
         }
@@ -469,7 +525,7 @@ struct BalancePage: View {
             .padding()
             .background(VidikonPalette.card)
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            Button("Пополнить") { onTopUp?(suggested) }.buttonStyle(.bordered)
+            Button("Пополнить") { onTopUp?(suggested) }.buttonStyle(.borderedProminent)
             if show {
                 Text("Следующее списание через \(daysUntilNextCharge()) \(pluralDays(daysUntilNextCharge())) на сумму \(formatRubles(rent))")
                 Text(current + 0.005 >= rent ? "Денег достаточно" : "Пополните счет на \(formatRubles(rent - current))")
@@ -496,9 +552,15 @@ struct ServicesView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 8) {
-                Button("Изменение пароля") { model.subScreen = .password }.buttonStyle(.borderedProminent)
-                Button("Смена тарифного плана") { model.subScreen = .tariff }.buttonStyle(.bordered)
-                Button("Добровольная блокировка") { model.subScreen = .voluntary }.buttonStyle(.bordered)
+                Button("Изменение пароля") { model.subScreen = .password }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("Смена тарифного плана") { model.subScreen = .tariff }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("Добровольная блокировка") { model.subScreen = .voluntary }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 if model.state.accounts.isEmpty {
                     Text("Услуг не найдено").frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -524,7 +586,9 @@ struct NewsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                Button("Настройка рассылок") { model.subScreen = .notifications }.buttonStyle(.borderedProminent)
+                Button("Настройка рассылок") { model.subScreen = .notifications }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
                     Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
@@ -571,11 +635,17 @@ struct SupportView: View {
             VStack(spacing: 8) {
                 HStack {
                     Text("Нужна помощь?").font(.headline)
-                    Button("Позвоните нам") { model.openExternal("tel:+74912709709") }.buttonStyle(.bordered)
+                    Spacer()
+                    Button("Позвоните нам") { model.openExternal("tel:+74912709709") }
+                        .buttonStyle(.borderedProminent)
                 }
-                HStack {
-                    Button("Чат в Telegram") { model.openExternal("https://t.me/vidikonbot_bot") }.buttonStyle(.bordered)
-                    Button("Чат в Max") { model.openExternal("https://max.ru/id6231037545_bot") }.buttonStyle(.bordered)
+                HStack(spacing: 8) {
+                    Button("Чат в Telegram") { model.openExternal("https://t.me/vidikonbot_bot") }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+                    Button("Чат в Max") { model.openExternal("https://max.ru/id6231037545_bot") }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
                 }
             }
             .padding(12)
@@ -584,7 +654,14 @@ struct SupportView: View {
             // Системного «назад» внутри вкладки нет: даём кнопку по истории WebView.
             if host.canGoBack {
                 HStack {
-                    Button("Назад") { host.goBack() }
+                    Button { host.goBack() } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.left")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Назад")
+                        }
+                    }
+                    .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
                     Spacer()
                 }
             }
@@ -598,7 +675,7 @@ struct SupportView: View {
 /// возвращается без перезагрузки. Уничтожение с очисткой данных — при выходе
 /// из кабинета (см. destroy), смена абонента — с очисткой и перезагрузкой.
 @MainActor
-final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate {
+final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published private(set) var canGoBack = false
     private var view: WKWebView?
     private var loadedProfileKey: String?
@@ -623,6 +700,7 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         let created = WKWebView(frame: .zero, configuration: configuration)
         created.navigationDelegate = self
+        created.uiDelegate = self
         created.allowsBackForwardNavigationGestures = true
         view = created
         load(created, profileKey: profileKey)
@@ -710,6 +788,55 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
 
     func webView(_ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         refreshCanGoBack(view)
+    }
+
+    // MARK: WKUIDelegate
+
+    /// WKWebView, в отличие от Android WebView с WebChromeClient, сам не
+    /// показывает alert/confirm/prompt: без этих методов window.confirm() в
+    /// форме поддержки молча возвращал false, и отправка «зависала».
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler() })
+        present(alert: alert, from: webView)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(true) })
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(false) })
+        present(alert: alert, from: webView)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+        alert.addTextField { $0.text = defaultText }
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(nil) })
+        present(alert: alert, from: webView)
+    }
+
+    private func present(alert: UIAlertController, from view: WKWebView) {
+        var host: UIViewController? = view.findViewController()
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+                .first
+        // Поверх уже открытого диалога показываем вложенный, а не теряем его.
+        while let presented = host?.presentedViewController, presented is UIAlertController {
+            host = presented
+        }
+        host?.present(alert, animated: true)
+    }
+}
+
+private extension UIView {
+    func findViewController() -> UIViewController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let viewController = current as? UIViewController { return viewController }
+            responder = current.next
+        }
+        return nil
     }
 }
 
