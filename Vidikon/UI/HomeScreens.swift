@@ -104,7 +104,7 @@ struct HomeView: View {
             // Android 12 и ниже): если системное разрешение ещё не спрашивали,
             // просим его при первом входе в кабинет.
             if model.notificationPreferences.master, await NotificationPoster.needsPermissionPrompt() {
-                await NotificationPoster.requestPermissionFromUser()
+                _ = await NotificationPoster.requestPermissionFromUser()
             }
         }
         .onDisappear {
@@ -885,7 +885,7 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     /// системный запрос разрешения должен завершаться, иначе виджет может
     /// «зависнуть» на загрузке. Разрешаем только доверенному источнику.
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        decisionHandler(origin.host?.lowercased() == "vidikon.tv" ? .grant : .deny)
+        decisionHandler(origin.host.lowercased() == "vidikon.tv" ? .grant : .deny)
     }
 
     private func present(alert: UIAlertController, from view: WKWebView) {
@@ -921,7 +921,7 @@ struct SupportWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        host.ensure(profileKey: profileKey)
+        _ = host.ensure(profileKey: profileKey)
     }
     // dismantleUIView не переопределяем: экземпляр остаётся в host и вернётся
     // при повторном открытии вкладки. Уничтожение — при выходе из кабинета.
