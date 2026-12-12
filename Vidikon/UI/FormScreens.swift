@@ -330,7 +330,7 @@ struct TariffView: View {
                     Button("звоните") { VidikonLinks.open("tel:+74912709709") }.buttonStyle(.bordered)
                     if model.state.tariffAvailable == true {
                         Text("или")
-                        Button("изменить") { model.openTariffList() }.buttonStyle(.bordered)
+                        Button("измените") { model.openTariffList() }.buttonStyle(.bordered)
                     }
                 }
             }
