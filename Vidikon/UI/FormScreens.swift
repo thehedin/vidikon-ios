@@ -457,13 +457,6 @@ struct VoluntaryBlockView: View {
         return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
     }
 
-    /// Версия для быстрой проверки, какая сборка стоит на устройстве.
-    private static var versionLine: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        return "версия \(version) (\(build))"
-    }
-
     private var previewShown: Binding<Bool> {
         Binding(
             get: { model.state.voluntaryPreview != nil },
@@ -483,6 +476,13 @@ struct PinSettingsView: View {
     @State private var busy = false
     @State private var storageError = false
     @State private var biometricAvailable = false
+
+    /// Версия для быстрой проверки, какая сборка стоит на устройстве.
+    private static var versionLine: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        return "версия \(version) (\(build))"
+    }
 
     private enum PinDialog: Identifiable {
         case enable, disable, change, newPin, wipe
