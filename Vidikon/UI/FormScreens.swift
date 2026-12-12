@@ -42,6 +42,8 @@ struct PaymentFormView: View {
                         model.submitPayment(sum: sum, email: emailTrimmed) { url in model.openExternal(url) }
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity)
                     .disabled(!canPay || model.state.paymentBusy)
                 }
             }
@@ -93,6 +95,8 @@ struct PromisedPaymentView: View {
                     }
                     Button(model.state.paymentBusy ? "Отправка…" : "Оплатить") { model.submitPromised(sum: sum) }
                         .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
                         .disabled(!canPay || model.state.paymentBusy || model.state.paymentMessageSuccess)
                 }
             }
@@ -131,6 +135,7 @@ struct PaymentHistoryView: View {
                         model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                     .disabled(!historyPeriodValid(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to)))
                 }
@@ -211,6 +216,8 @@ struct PasswordChangeView: View {
                     else { model.changePasswordInSession(current: current, newPassword: newPassword, confirm: confirm) }
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity)
                 .disabled(model.state.passwordChangeBusy || model.state.passwordChangeForm == nil || current.isEmpty || newPassword.isEmpty || confirm.isEmpty)
                 if let message = model.state.passwordChangeMessage {
                     Text(message).foregroundStyle(VidikonPalette.error)
@@ -260,6 +267,8 @@ struct AddProfileView: View {
                     model.addProfile(login: login, password: password)
                 }
                 .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity)
                 .disabled(model.state.profileBusy || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
                 if model.state.profileBusy {
                     HStack {
@@ -286,7 +295,7 @@ struct NotificationSettingsView: View {
         let preferences = model.notificationPreferences
         let masterOn = preferences.master && systemEnabled
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 16) {
                 // Главный переключатель: контроль слева, подпись справа — как
                 // в Android-версии. Подпись переносится сама и не выталкивает
                 // переключатель за край экрана.
@@ -315,7 +324,7 @@ struct NotificationSettingsView: View {
                     Spacer()
                 }
                 // Подпереключатели с отступом, как у чекбоксов в Android.
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
                         Toggle("", isOn: binding(\.news))
                             .labelsHidden()
@@ -418,6 +427,8 @@ struct VoluntaryBlockView: View {
                         model.submitVoluntary(start: startText, end: endText, days: days)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .frame(maxWidth: .infinity)
                     .disabled(model.state.voluntaryBusy || !allowed)
                     Text("Запланированные блокировки").font(.headline)
                     if form.scheduled.isEmpty { Text("Нет результатов.").font(.caption) }
