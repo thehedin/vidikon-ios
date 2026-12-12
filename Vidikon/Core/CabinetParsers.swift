@@ -627,6 +627,15 @@ private func jsonFlexibleString(_ value: Any?, nested: String) -> String? {
 
 // MARK: Смена тарифного плана
 
+/// Текст ячеек таблицы тарифа: сайт вставляет неразрывные пробелы (U+00A0),
+/// которые SwiftSoup не сворачивает — приводим к обычному тексту, как это
+/// делает Jsoup.text() на Android.
+func normalizeTariffText(_ raw: String) -> String {
+    raw.replacingOccurrences(of: "\u{00a0}", with: " ")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+}
+
 /// step=1: учётные записи активной сессии со ссылками на смену тарифа.
 func parseTariffChangeAccounts(_ html: String) -> [TariffChangeAccount] {
     guard let doc = Soup.parse(html) else { return [] }
@@ -639,9 +648,9 @@ func parseTariffChangeAccounts(_ html: String) -> [TariffChangeAccount] {
         guard let cells = try? row.select("td") else { continue }
         accounts.append(TariffChangeAccount(
             vgid: vgid,
-            account: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
-            currentTariff: cells.count > 1 ? cells[1].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            fee: cells.count > 2 ? cells[2].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            account: normalizeTariffText(link.textValue()),
+            currentTariff: cells.count > 1 ? normalizeTariffText(cells[1].textValue()) : "",
+            fee: cells.count > 2 ? normalizeTariffText(cells[2].textValue()) : ""
         ))
     }
     return accounts
@@ -659,9 +668,9 @@ func parseTariffOptions(_ html: String) -> [TariffOption] {
         guard let cells = try? row.select("td") else { continue }
         options.append(TariffOption(
             tarid: tarid,
-            name: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
-            description: cells.count > 1 ? cells[1].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : "",
-            fee: cells.count > 2 ? cells[2].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            name: normalizeTariffText(link.textValue()),
+            description: cells.count > 1 ? normalizeTariffText(cells[1].textValue()) : "",
+            fee: cells.count > 2 ? normalizeTariffText(cells[2].textValue()) : ""
         ))
     }
     return options
