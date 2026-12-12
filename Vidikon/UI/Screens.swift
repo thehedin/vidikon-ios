@@ -12,6 +12,7 @@ enum VidikonPalette {
     static let secondaryContainer = Color(red: 0.910, green: 0.871, blue: 0.973)  // #E8DEF8
     static let onSecondaryContainer = Color(red: 0.114, green: 0.098, blue: 0.169) // #1D192B
     static let onSurfaceVariant = Color(red: 0.286, green: 0.271, blue: 0.310)    // #49454F
+    static let outline = Color(red: 0.475, green: 0.455, blue: 0.494)             // outline #79747E
     static let error = Color(red: 0.702, green: 0.149, blue: 0.118)       // error #B3261E
     static let onErrorContainer = Color(red: 0.255, green: 0.055, blue: 0.043)    // #410E0B
     static let errorFill = Color(red: 0.976, green: 0.871, blue: 0.863)   // errorContainer #F9DEDC
