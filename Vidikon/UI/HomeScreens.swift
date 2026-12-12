@@ -158,6 +158,9 @@ struct HomeView: View {
             case .password where model.state.passwordChangeForm == nil && !model.state.passwordChangeBusy:
                 loadedSubscreen = screen
                 model.openPasswordChange()
+            case .tariffList where !model.state.tariffListBusy:
+                loadedSubscreen = screen
+                model.openTariffList()
             case .voluntary where model.state.voluntaryForm == nil && !model.state.voluntaryBusy:
                 loadedSubscreen = screen
                 model.openVoluntary()
@@ -416,6 +419,8 @@ struct HomeView: View {
         case .history: PaymentHistoryView()
         case .password: PasswordChangeView()
         case .tariff: TariffView()
+        case .tariffList: TariffListView()
+        case .tariffChange: TariffChangeConfirmView()
         case .notifications: NotificationSettingsView()
         case .voluntary: VoluntaryBlockView()
         case .addProfile: AddProfileView()
@@ -426,7 +431,8 @@ struct HomeView: View {
         // Отправка или смена/добавление профиля в полёте: закрытие оставило бы
         // busy висеть, а поздний ответ изменил бы уже другой экран.
         if model.state.paymentBusy || model.state.passwordChangeBusy
-            || model.state.voluntaryBusy || model.state.profileBusy { return }
+            || model.state.voluntaryBusy || model.state.profileBusy
+            || model.state.tariffListBusy || model.state.tariffChangeBusy { return }
         if model.subScreen == .addProfile { model.clearProfileMessage() }
         model.subScreen = nil
         loadedSubscreen = nil

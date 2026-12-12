@@ -43,7 +43,7 @@ enum HomeTab: String, CaseIterable, Identifiable {
 }
 
 enum HomeSubScreen: String, Identifiable {
-    case pay, promised, history, password, tariff, notifications, voluntary, addProfile
+    case pay, promised, history, password, tariff, tariffList, tariffChange, notifications, voluntary, addProfile
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -52,6 +52,8 @@ enum HomeSubScreen: String, Identifiable {
         case .history: return "История платежей"
         case .password: return "Изменение пароля"
         case .tariff: return "Смена тарифного плана"
+        case .tariffList: return "Тарифы, доступные для смены"
+        case .tariffChange: return "Смена тарифного плана"
         case .notifications: return "Настройка рассылок"
         case .voluntary: return "Добровольная блокировка"
         case .addProfile: return "Добавить новый договор"
@@ -98,6 +100,16 @@ struct CabinetUIState {
     var voluntaryBusy = false
     var voluntaryMessage: String?
     var voluntaryCompleted = false
+    var tariffAccounts: [TariffChangeAccount] = []
+    var tariffOptions: [TariffOption] = []
+    var tariffVgid: String?
+    var tariffListBusy = false
+    var tariffListMessage: String?
+    var selectedTariff: TariffOption?
+    var tariffChangeInfo: TariffChangeInfo?
+    var tariffChangeBusy = false
+    var tariffChangeMessage: String?
+    var tariffChangeMessageSuccess = false
     var savedProfiles: [Profile] = []
     var activeProfileId: String?
     var profileBusy = false
@@ -739,6 +751,97 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         state.voluntaryPreview = nil
         state.voluntaryMessage = nil
         state.voluntaryCompleted = false
+    }
+
+    // MARK: Смена тарифного плана
+
+    func openTariffList() {
+        if state.tariffListBusy { return }
+        state.tariffListBusy = true
+        state.tariffListMessage = nil
+        subScreen = .tariffList
+        let generation = nextOp()
+        Task {
+            do {
+                let accounts = try await read { try await $0.tariffChangeAccounts() }
+                guard self.opEpoch == generation else { return }
+                state.tariffAccounts = accounts
+                // step=1 отражает сессию: первый vgid и есть учётная запись
+                // активного абонента (у остальных логинов будут свои).
+                let options = try await read { try await $0.tariffOptions(vgid: accounts[0].vgid) }
+                guard self.opEpoch == generation else { return }
+                state.tariffVgid = accounts[0].vgid
+                state.tariffOptions = options
+                state.tariffListBusy = false
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.tariffListBusy = false
+                state.tariffListMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить тарифы"
+            }
+        }
+    }
+
+    func selectTariff(_ option: TariffOption) {
+        if state.tariffChangeBusy { return }
+        guard let vgid = state.tariffVgid, !vgid.isEmpty else { return }
+        state.selectedTariff = option
+        state.tariffChangeInfo = nil
+        state.tariffChangeMessage = nil
+        state.tariffChangeMessageSuccess = false
+        state.tariffChangeBusy = true
+        subScreen = .tariffChange
+        let generation = nextOp()
+        Task {
+            do {
+                let info = try await read { try await $0.tariffChangeInfo(vgid: vgid, tarid: option.tarid) }
+                guard self.opEpoch == generation else { return }
+                state.tariffChangeInfo = info
+                state.tariffChangeBusy = false
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.tariffChangeBusy = false
+                state.tariffChangeMessage = (error as? CabinetFailure)?.message ?? "Не удалось открыть форму смены тарифа"
+            }
+        }
+    }
+
+    func submitTariffChange(date: String) {
+        if state.tariffChangeBusy { return }
+        guard let info = state.tariffChangeInfo else { return }
+        state.tariffChangeBusy = true
+        state.tariffChangeMessage = nil
+        state.tariffChangeMessageSuccess = false
+        let generation = nextOp()
+        Task {
+            do {
+                let message = try await read { try await $0.submitTariffChange(vgid: info.vgid, tarid: info.tarid, date: date) }
+                guard self.opEpoch == generation else { return }
+                // Успех: закрываем подэкран, сообщение показывает вкладка «Услуги».
+                state.tariffChangeBusy = false
+                state.tariffOptions = []
+                subScreen = nil
+                state.successMessage = message
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.tariffChangeBusy = false
+                state.tariffChangeMessage = (error as? CabinetFailure)?.message ?? "Не удалось запланировать смену тарифа"
+            }
+        }
     }
 
     /// Запуск переключения абонента. Возвращает false, если переключение
