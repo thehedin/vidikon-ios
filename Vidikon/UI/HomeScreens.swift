@@ -784,8 +784,10 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
             return existing
         }
         let configuration = WKWebViewConfiguration()
-        // Данные формы — только в памяти: на диске следа не остаётся.
-        configuration.websiteDataStore = .nonPersistent()
+        // Хранилище — как в Android-версии, постоянное: чат-виджет поддержки
+        // в эфемерном хранилище зависал на загрузке. Персональные данные
+        // формы стираются при выходе из кабинета (см. destroy()).
+        configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         // window.open() и target=_blank должны работать, как в Android-версии:
         // там окна отключены и запрос грузится в тот же WebView (а фильтр
