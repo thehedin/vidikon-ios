@@ -52,6 +52,13 @@ struct PaymentFormView: View {
         .onAppear {
             if sum.isEmpty { sum = model.state.paymentSuggestedSum ?? form?.sum ?? "" }
         }
+        .onChange(of: model.state.paymentForm) { form in
+            // Форма приезжает позже onAppear: подставляем сумму в этот момент
+            // (в Android-версии для этого перевыполняется remember).
+            if sum.isEmpty, let form {
+                sum = model.state.paymentSuggestedSum ?? form.sum ?? ""
+            }
+        }
     }
 }
 
