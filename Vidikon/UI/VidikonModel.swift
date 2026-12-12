@@ -12,7 +12,9 @@ enum HomeTab: String, CaseIterable, Identifiable {
         // вкладки ниже остаётся «Услуги».
         case .services: return "Тарифы и услуги"
         case .news: return "Новости"
-        case .pin: return "PIN-код"
+        // Пользовательское решение: заголовок «Безопасность», чтобы слово
+        // PIN не повторялось трижды на одном экране (в Android-версии — «PIN-код»).
+        case .pin: return "Безопасность"
         case .support: return "Помощь"
         }
     }

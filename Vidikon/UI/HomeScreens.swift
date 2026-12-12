@@ -36,15 +36,32 @@ struct HomeView: View {
     var body: some View {
         ZStack {
             VStack(alignment: .leading, spacing: 12) {
-                header
                 if let sub = model.subScreen {
-                    subHeader(sub)
+                    // На подэкранах «Выйти» в одном ряду с «Назад» и заголовком.
+                    HStack {
+                        Button { closeSub() } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("Назад")
+                            }
+                        }
+                        .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
+                        Text(sub.title).font(.title3)
+                        Spacer()
+                        logoutButton
+                    }
                     subContent(sub)
                 } else {
+                    header
                     messages
                     if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
                     Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
                     tabContent
+                    // Панель вкладок прижата к низу экрана (как bottomBar
+                    // в Android-версии), иначе на коротких вкладках весь
+                    // контент всплывает в вертикальный центр.
+                    Spacer(minLength: 12)
                     tabBar
                 }
             }
@@ -82,6 +99,14 @@ struct HomeView: View {
             }
         }
         .onAppear { model.loadAll() }
+        .task {
+            // Уведомления включены по умолчанию (как в Android-версии на
+            // Android 12 и ниже): если системное разрешение ещё не спрашивали,
+            // просим его при первом входе в кабинет.
+            if model.notificationPreferences.master, await NotificationPoster.needsPermissionPrompt() {
+                await NotificationPoster.requestPermissionFromUser()
+            }
+        }
         .onDisappear {
             // Выход из кабинета: черновик формы поддержки, история и cookies
             // стираем (см. destroy) — не оставляем их на устройстве.
@@ -165,6 +190,12 @@ struct HomeView: View {
         .overlay(alignment: .top) {
             if panelOpen, model.subScreen == nil { profilePanel }
         }
+    }
+
+    private var logoutButton: some View {
+        Button { confirmLogout = true } label: { Text("Выйти") }
+            .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
+            .disabled(model.state.sessionBusy)
     }
 
     private var profilePanel: some View {
@@ -703,6 +734,10 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         // навигации решает — форма или наружу). Без этого чат-виджет поддержки
         // на мобильной вёрстке просто ничего не делает при тапе.
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Медиа внутри формы/чата (видео, голосовые сообщения) не требуют
+        // отдельного тапа и не открывают полноэкранный плеер.
+        configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         let created = WKWebView(frame: .zero, configuration: configuration)
         created.navigationDelegate = self
         created.uiDelegate = self
@@ -829,6 +864,13 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         guard let url = navigationAction.request.url else { return nil }
         webView.load(URLRequest(url: url))
         return nil
+    }
+
+    /// Камера и микрофон (голосовые сообщения, вложения в чате поддержки):
+    /// системный запрос разрешения должен завершаться, иначе виджет может
+    /// «зависнуть» на загрузке. Разрешаем только доверенному источнику.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType, decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        decisionHandler(origin.host?.lowercased() == "vidikon.tv" ? .grant : .deny)
     }
 
     private func present(alert: UIAlertController, from view: WKWebView) {
