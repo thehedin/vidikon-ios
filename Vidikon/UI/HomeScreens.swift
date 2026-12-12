@@ -667,16 +667,31 @@ struct SupportView: View {
                 HStack {
                     Text("Нужна помощь?").font(.headline)
                     Spacer()
-                    Button("Позвоните нам") { model.openExternal("tel:+74912709709") }
-                        .buttonStyle(.borderedProminent)
+                    Button { model.openExternal("tel:+74912709709") } label: {
+                        Text("Позвоните нам")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
+                // Обе кнопки — равные половины, прижатые к краям карточки:
+                // «Чат в Telegram» стоит ровно под заголовком. Перенос строки
+                // запрещён, иначе капсулы получали разную высоту.
                 HStack(spacing: 8) {
-                    Button("Чат в Telegram") { model.openExternal("https://t.me/vidikonbot_bot") }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
-                    Button("Чат в Max") { model.openExternal("https://max.ru/id6231037545_bot") }
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
+                    Button { model.openExternal("https://t.me/vidikonbot_bot") } label: {
+                        Text("Чат в Telegram")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                    Button { model.openExternal("https://max.ru/id6231037545_bot") } label: {
+                        Text("Чат в Max")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .padding(12)
