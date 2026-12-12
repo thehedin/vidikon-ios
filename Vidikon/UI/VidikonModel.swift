@@ -1004,10 +1004,18 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         state.message = nil
         // После выхода расписание было отменено — успешный вход возвращает его.
         engine.scheduleIfNeeded()
+        // Цикл новостей тоже: после loseSession он был отменён, а экран
+        // кабинета не пересоздаётся — без этого посты грузились бы
+        // только после рестарта приложения.
+        startNews()
     }
 
     private func loseSession(_ message: String?) {
         vkTask?.cancel()
+        // Отменённую задачу обнуляем: иначе startNews() решит, что цикл
+        // уже работает, и после повторного входа новости не загрузятся
+        // до рестарта приложения.
+        vkTask = nil
         client.clearSession()
         client = CabinetClient()
         backup = nil
