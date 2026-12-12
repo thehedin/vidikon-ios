@@ -2,13 +2,21 @@ import LocalAuthentication
 import SwiftUI
 
 enum VidikonPalette {
-    static let canvas = Color.white
-    static let ink = Color.black
-    static let primary = Color(red: 0.12, green: 0.35, blue: 0.72)
-    static let error = Color(red: 0.70, green: 0.10, blue: 0.12)
-    static let errorFill = Color(red: 0.98, green: 0.90, blue: 0.90)
-    static let successFill = Color(red: 0.88, green: 0.94, blue: 0.98)
-    static let card = Color(red: 0.96, green: 0.97, blue: 0.98)
+    // Палитра повторяет базовую светлую схему Material 3, как в
+    // Android-версии (там MaterialTheme используется без переопределений).
+    static let canvas = Color(red: 1.0, green: 0.984, blue: 0.996)        // surface #FFFBFE
+    static let ink = Color(red: 0.110, green: 0.106, blue: 0.122)         // onSurface #1C1B1F
+    static let primary = Color(red: 0.404, green: 0.314, blue: 0.643)     // primary #6750A4
+    static let primaryContainer = Color(red: 0.918, green: 0.867, blue: 1.0)      // #EADDFF
+    static let onPrimaryContainer = Color(red: 0.129, green: 0.0, blue: 0.365)    // #21005D
+    static let secondaryContainer = Color(red: 0.910, green: 0.871, blue: 0.973)  // #E8DEF8
+    static let onSecondaryContainer = Color(red: 0.114, green: 0.098, blue: 0.169) // #1D192B
+    static let onSurfaceVariant = Color(red: 0.286, green: 0.271, blue: 0.310)    // #49454F
+    static let error = Color(red: 0.702, green: 0.149, blue: 0.118)       // error #B3261E
+    static let onErrorContainer = Color(red: 0.255, green: 0.055, blue: 0.043)    // #410E0B
+    static let errorFill = Color(red: 0.976, green: 0.871, blue: 0.863)   // errorContainer #F9DEDC
+    static let successFill = primaryContainer
+    static let card = Color(red: 0.902, green: 0.878, blue: 0.914)        // surfaceContainerHighest #E6E0E9
 }
 
 struct VidikonRoot: View {
@@ -298,11 +306,32 @@ struct ForcePasswordView: View {
     }
 }
 
+/// Компактная «чип»-кнопка для шапки и подэкранов («Выйти», «Назад»):
+/// у подписи появляется ощутимая зона нажатия и фон, как у настоящей кнопки.
+struct ChipButtonStyle: ButtonStyle {
+    var foreground: Color = VidikonPalette.ink
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                Capsule()
+                    .fill(VidikonPalette.card)
+                    .opacity(configuration.isPressed ? 0.6 : 1)
+            )
+            .foregroundStyle(foreground)
+            .contentShape(Capsule())
+    }
+}
+
 struct MessageCard: View {
     var text: String
     var error: Bool
     var body: some View {
         Text(text)
+            .foregroundStyle(error ? VidikonPalette.onErrorContainer : VidikonPalette.onPrimaryContainer)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .background(error ? VidikonPalette.errorFill : VidikonPalette.successFill)

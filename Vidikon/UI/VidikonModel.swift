@@ -26,6 +26,18 @@ enum HomeTab: String, CaseIterable, Identifiable {
         case .support: return "Помощь"
         }
     }
+    // Иконки повторяют набор Android-версии (AccountCircle, List, Settings,
+    // Notifications, Lock, Email).
+    var tabIcon: String {
+        switch self {
+        case .balance: return "person.crop.circle.fill"
+        case .payments: return "list.bullet"
+        case .services: return "gearshape.fill"
+        case .news: return "bell.fill"
+        case .pin: return "lock.fill"
+        case .support: return "envelope.fill"
+        }
+    }
 }
 
 enum HomeSubScreen: String, Identifiable {
