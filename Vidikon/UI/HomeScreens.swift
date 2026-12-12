@@ -37,7 +37,9 @@ struct HomeView: View {
         ZStack {
             VStack(alignment: .leading, spacing: 12) {
                 if let sub = model.subScreen {
-                    // На подэкранах «Выйти» в одном ряду с «Назад» и заголовком.
+                    // Сверху только «Назад» и «Выйти»: длинный заголовок
+                    // («Добавить новый договор») теснил строку. Заголовок —
+                    // ниже, отдельной строкой по центру, под ним форма.
                     HStack {
                         Button { closeSub() } label: {
                             HStack(spacing: 6) {
@@ -47,10 +49,14 @@ struct HomeView: View {
                             }
                         }
                         .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
-                        Text(sub.title).font(.title3)
                         Spacer()
                         logoutButton
                     }
+                    Text(sub.title)
+                        .font(.title3)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
                     // Формы опущены ниже заголовка: тап по «Назад» и первому
                     // полю формы не конкурируют.
                     subContent(sub)
