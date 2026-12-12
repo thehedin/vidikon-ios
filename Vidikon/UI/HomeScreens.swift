@@ -74,6 +74,25 @@ struct HomeView: View {
                     tabBar
                 }
             }
+            // Панель договоров — на верхнем уровне ZStack: если держать её
+            // оверлеем у шапки, контент вкладки рисуется поверх панели и
+            // «роняет» её под основной экран. Задник ловит тапы вне списка
+            // и закрывает панель.
+            if panelOpen, model.subScreen == nil {
+                Rectangle()
+                    .fill(Color.black.opacity(0.12))
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+                    .onTapGesture { panelOpen = false }
+                    .accessibilityLabel("Закрыть список абонентов")
+            }
+            if panelOpen, model.subScreen == nil {
+                profilePanel
+                    // Выезжает под шапкой, не закрывая «+», стрелку и «Выйти».
+                    .padding(.top, 56)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.horizontal, 8)
+            }
             // Оверлей загрузки поглощает касания: во время смены профиля тапы
             // не должны доходить до кнопок — иначе оплата или подэкран
             // открылись бы ещё не сменившемуся абоненту.
@@ -196,9 +215,6 @@ struct HomeView: View {
                 .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
                 .disabled(model.state.sessionBusy)
         }
-        .overlay(alignment: .top) {
-            if panelOpen, model.subScreen == nil { profilePanel }
-        }
     }
 
     private var logoutButton: some View {
@@ -213,7 +229,7 @@ struct HomeView: View {
                 .gesture(DragGesture().onEnded { if $0.translation.height < -40 { panelOpen = false } })
             ForEach(model.state.savedProfiles, id: \.id) { profile in
                 HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(profile.contract?.nilIfBlank ?? profile.login).font(.headline).lineLimit(1)
                         if let phone = profile.phone?.nilIfBlank { Text(phone).font(.caption).lineLimit(1) }
                         Text(profile.address?.nilIfBlank ?? "Адрес подключения не загружен").font(.caption).lineLimit(2)
@@ -240,6 +256,7 @@ struct HomeView: View {
                     model.switchProfile(id: profile.id)
                 }
                 .padding(.horizontal, 8)
+                .padding(.vertical, 6)
             }
         }
         .padding(8)
@@ -303,8 +320,13 @@ struct HomeView: View {
                 ) { model.showPayment(suggested: $0) }
             }
         case .payments:
+            // «Оплатить» всегда подставляет месячную абонплату по договору;
+            // сумма в форме остаётся редактируемой.
+            let rent = model.state.accounts.compactMap { parseMoney($0.rent) }.filter { $0 > 0 }.reduce(0, +)
             VStack(alignment: .leading, spacing: 12) {
-                Button { model.showPayment(suggested: nil) } label: {
+                Button {
+                    model.showPayment(suggested: rent > 0 ? amountInput(rent) : nil)
+                } label: {
                     Text("Оплатить").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
@@ -560,7 +582,9 @@ struct BalancePage: View {
         let rent = accounts.compactMap { parseMoney($0.rent) }.filter { $0 > 0 }.reduce(0, +)
         let show = value != nil && rent > 0
         let current = value ?? 0
-        let suggested = (show && current + 0.005 < rent) ? amountInput(rent - current) : nil
+        // «Пополнить»: не хватает до списания — разница; хватает — месячная
+        // абонплата целиком. Сумма остаётся редактируемой в форме.
+        let suggested = show ? (current + 0.005 < rent ? amountInput(rent - current) : amountInput(rent)) : nil
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading) {
                 Text(balance?.balance ?? "—").font(.largeTitle)
