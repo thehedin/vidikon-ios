@@ -401,7 +401,7 @@ struct TariffChangeConfirmView: View {
                         Text(message).foregroundStyle(model.state.tariffChangeMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
                     }
                     Button {
-                        model.submitTariffChange(date: CabinetUIState.isoDate(from: date))
+                        model.submitTariffChange(date: CabinetUIState.isoDate(date))
                     } label: {
                         Text("Сменить").frame(maxWidth: .infinity, minHeight: 44)
                     }
