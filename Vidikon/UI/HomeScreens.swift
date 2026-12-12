@@ -51,7 +51,10 @@ struct HomeView: View {
                         Spacer()
                         logoutButton
                     }
+                    // Формы опущены ниже заголовка: тап по «Назад» и первому
+                    // полю формы не конкурируют.
                     subContent(sub)
+                        .padding(.top, 8)
                 } else {
                     header
                     messages
@@ -261,7 +264,7 @@ struct HomeView: View {
     private var identity: some View {
         let profile = model.state.activeProfile
         let address = model.state.accounts.compactMap { $0.address?.nilIfBlank }.first
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 8) {
             if let fio = model.state.profile?.fio?.nilIfBlank ?? profile?.fio?.nilIfBlank { Text(fio).lineLimit(1) }
             if let contract = profile?.contract?.nilIfBlank ?? model.state.sessionLogin?.nilIfBlank {
                 Text("Договор: \(contract)").font(.caption).lineLimit(1)
@@ -294,15 +297,18 @@ struct HomeView: View {
                 ) { model.showPayment(suggested: $0) }
             }
         case .payments:
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 12) {
                 Button("Оплатить") { model.showPayment(suggested: nil) }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 Button("Обещанный платеж") { model.subScreen = .promised }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 Button("История платежей") { model.subScreen = .history }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
             }
         case .services:
@@ -582,15 +588,18 @@ struct ServicesView: View {
     @EnvironmentObject private var model: VidikonModel
     var body: some View {
         ScrollView {
-            VStack(spacing: 8) {
+            VStack(spacing: 12) {
                 Button("Изменение пароля") { model.subScreen = .password }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 Button("Смена тарифного плана") { model.subScreen = .tariff }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 Button("Добровольная блокировка") { model.subScreen = .voluntary }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 if model.state.accounts.isEmpty {
                     Text("Услуг не найдено").frame(maxWidth: .infinity, alignment: .leading)
@@ -619,6 +628,7 @@ struct NewsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Button("Настройка рассылок") { model.subScreen = .notifications }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                     .frame(maxWidth: .infinity)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
@@ -664,19 +674,19 @@ struct SupportView: View {
     var body: some View {
         VStack(spacing: 12) {
             VStack(spacing: 8) {
-                HStack {
+                // Как в Android-версии: все три кнопки — равные половины,
+                // «Чат в Telegram» стоит ровно под заголовком.
+                HStack(spacing: 8) {
                     Text("Нужна помощь?").font(.headline)
-                    Spacer()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Button { model.openExternal("tel:+74912709709") } label: {
                         Text("Позвоните нам")
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
                     .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 }
-                // Обе кнопки — равные половины, прижатые к краям карточки:
-                // «Чат в Telegram» стоит ровно под заголовком. Перенос строки
-                // запрещён, иначе капсулы получали разную высоту.
                 HStack(spacing: 8) {
                     Button { model.openExternal("https://t.me/vidikonbot_bot") } label: {
                         Text("Чат в Telegram")
