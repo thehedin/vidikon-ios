@@ -559,6 +559,8 @@ struct PinSettingsView: View {
     @State private var busy = false
     @State private var storageError = false
     @State private var biometricAvailable = false
+    @State private var entry = ""
+    @State private var step = 0
 
     /// Версия для быстрой проверки, какая сборка стоит на устройстве.
     private static var versionLine: String {
@@ -576,23 +578,43 @@ struct PinSettingsView: View {
         let settings = model.security
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle("PIN-код", isOn: Binding(
-                    get: { settings.enabled },
-                    set: { dialog = $0 ? .enable : .disable; error = nil; first = ""; second = ""; current = "" }
-                ))
-                .disabled(busy)
-                if settings.enabled && biometricAvailable {
-                    Toggle("Вход по Face ID", isOn: Binding(
-                        get: { settings.biometricEnabled },
-                        set: { enabled in
-                            save { PinStore().setBiometricEnabled(enabled) }
-                        }
+                // Тумблер слева, подпись справа: подпись переносится сама и
+                // не выталкивает переключатель за край экрана.
+                HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(
+                        get: { settings.enabled },
+                        set: { checked in open(checked ? .enable : .disable) }
                     ))
+                    .labelsHidden()
+                    .fixedSize()
                     .disabled(busy)
+                    Text("PIN-код")
+                    Spacer()
+                }
+                if settings.enabled && biometricAvailable {
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: Binding(
+                            get: { settings.biometricEnabled },
+                            set: { enabled in
+                                save { PinStore().setBiometricEnabled(enabled) }
+                            }
+                        ))
+                        .labelsHidden()
+                        .fixedSize()
+                        .disabled(busy)
+                        Text("Вход по Face ID")
+                        Spacer()
+                    }
                 }
                 if settings.enabled {
-                    Button("Изменить PIN-код") { dialog = .change; current = ""; error = nil }
-                    Button("Забыли PIN-код?") { dialog = .wipe }
+                    Button("Изменить PIN-код") { open(.change) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                    Button("Забыли PIN-код?") { open(.wipe) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
                 }
                 if storageError {
                     Text("Не удалось сохранить настройку. Попробуйте ещё раз.")
@@ -609,38 +631,40 @@ struct PinSettingsView: View {
             biometricAvailable = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
         }
         .sheet(item: $dialog) { item in
-            NavigationStack {
-                VStack(alignment: .leading, spacing: 12) {
-                    switch item {
-                    case .enable, .newPin:
-                        Text(item == .enable ? "Задайте PIN-код" : "Новый PIN-код").font(.headline)
-                        SecureField("PIN-код", text: digits($first)).textFieldStyle(.roundedBorder)
-                        SecureField("Повторите PIN-код", text: digits($second)).textFieldStyle(.roundedBorder)
-                    case .disable, .change:
-                        Text(item == .disable ? "Отключить PIN-код" : "Введите текущий PIN-код").font(.headline)
-                        SecureField("Текущий PIN-код", text: digits($current)).textFieldStyle(.roundedBorder)
-                        if model.security.biometricEnabled {
-                            Button("Подтвердить отпечатком или лицом") {
-                                Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
-                            }
-                        }
-                    case .wipe:
-                        Text("Забыли PIN-код?").font(.headline)
-                        Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
+            VStack(spacing: 16) {
+                if item == .wipe {
+                    Text("Забыли PIN-код?").font(.headline)
+                    Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                } else {
+                    Text(dialogTitle(item)).font(.headline)
+                    PinDots(filled: entry.count)
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(VidikonPalette.error)
                     }
-                    if let error { Text(error).foregroundStyle(VidikonPalette.error).font(.caption) }
-                    HStack {
-                        Button("Отмена") { dialog = nil }
-                        Spacer()
-                        Button(item == .wipe ? "Удалить всё" : (item == .disable || item == .change ? "Подтвердить" : "Сохранить")) {
-                            confirm(item)
+                    if (item == .disable || item == .change), model.security.biometricEnabled {
+                        Button("Подтвердить отпечатком или лицом") {
+                            Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
                         }
-                        .disabled(busy)
+                        .buttonStyle(.bordered)
                     }
+                    // Своё цифровое поле: клавиатура устройства не вызывается.
+                    PinPad { appendDigit($0) } onDelete: { deleteDigit() }
                 }
-                .padding()
+                HStack(spacing: 12) {
+                    Button("Отмена") { dialog = nil }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    Button(primaryLabel(item)) { primaryAction(item) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(item == .wipe ? VidikonPalette.error : VidikonPalette.primary)
+                        .frame(maxWidth: .infinity)
+                        .disabled(primaryDisabled(item))
+                }
             }
-            .presentationDetents([.medium])
+            .padding(20)
+            .presentationDetents([.medium, .large])
         }
     }
 
@@ -678,6 +702,8 @@ struct PinSettingsView: View {
         } else {
             first = ""
             second = ""
+            entry = ""
+            step = 0
             error = nil
             dialog = .newPin
         }
@@ -695,15 +721,100 @@ struct PinSettingsView: View {
         }
     }
 
-    private func digits(_ value: Binding<String>) -> Binding<String> {
-        Binding(
-            get: { value.wrappedValue },
-            set: { input in
-                let filtered = input.filter(\.isNumber)
-                value.wrappedValue = String(filtered.prefix(4))
-                error = nil
+    private func open(_ item: PinDialog) {
+        dialog = item
+        entry = ""
+        step = 0
+        error = nil
+        busy = false
+        first = ""
+        second = ""
+        current = ""
+    }
+
+    private func dialogTitle(_ item: PinDialog) -> String {
+        switch item {
+        case .enable: return step == 0 ? "Задайте PIN-код" : "Повторите PIN-код"
+        case .newPin: return step == 0 ? "Новый PIN-код" : "Повторите PIN-код"
+        case .change: return "Введите текущий PIN-код"
+        case .disable: return "Отключить PIN-код"
+        case .wipe: return "Забыли PIN-код?"
+        }
+    }
+
+    private func primaryLabel(_ item: PinDialog) -> String {
+        switch item {
+        case .wipe: return "Удалить всё"
+        case .disable: return "Отключить"
+        case .change: return "Подтвердить"
+        case .enable, .newPin: return step == 0 ? "Дальше" : "Сохранить"
+        }
+    }
+
+    private func primaryDisabled(_ item: PinDialog) -> Bool {
+        if item == .wipe { return busy }
+        return entry.count < 4 || busy
+    }
+
+    private func primaryAction(_ item: PinDialog) {
+        switch item {
+        case .wipe:
+            confirm(item)
+        case .enable, .newPin:
+            if step == 0 {
+                first = entry
+                entry = ""
+                step = 1
+            } else {
+                second = entry
+                confirm(item)
             }
-        )
+        case .disable, .change:
+            current = entry
+            confirm(item)
+        }
+    }
+
+    private func appendDigit(_ digit: String) {
+        guard entry.count < 4, !busy else { return }
+        error = nil
+        entry.append(digit)
+    }
+
+    private func deleteDigit() {
+        guard !entry.isEmpty else { return }
+        entry.removeLast()
+        error = nil
+    }
+}
+
+/// Своё цифровое поле ввода PIN: точки и клавиатура как на экране
+/// блокировки, системная клавиатура устройства не вызывается.
+private struct PinPad: View {
+    var onDigit: (String) -> Void
+    var onDelete: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ForEach([["1", "2", "3"], ["4", "5", "6"], ["7", "8", "9"]], id: \.self) { row in
+                HStack(spacing: 20) {
+                    ForEach(row, id: \.self) { digit in
+                        PinKey(title: digit, enabled: true) { onDigit(digit) }
+                    }
+                }
+            }
+            HStack(spacing: 20) {
+                Color.clear.frame(width: 72, height: 72)
+                PinKey(title: "0", enabled: true) { onDigit("0") }
+                Button(action: onDelete) {
+                    Image(systemName: "delete.left")
+                        .font(.title3)
+                        .frame(width: 72, height: 72)
+                        .background(Circle().fill(VidikonPalette.card))
+                }
+                .buttonStyle(.plain)
+            }
+        }
     }
 }
 

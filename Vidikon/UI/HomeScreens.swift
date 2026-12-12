@@ -311,6 +311,8 @@ struct HomeView: View {
                     .controlSize(.large)
                     .frame(maxWidth: .infinity)
             }
+            // Кнопки во всю ширину экрана, как в Android-версии.
+            .padding(.horizontal, -16)
         case .services:
             ServicesView()
         case .news:
@@ -589,18 +591,22 @@ struct ServicesView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 12) {
-                Button("Изменение пароля") { model.subScreen = .password }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                Button("Смена тарифного плана") { model.subScreen = .tariff }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
-                Button("Добровольная блокировка") { model.subScreen = .voluntary }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(maxWidth: .infinity)
+                // Кнопки во всю ширину экрана, как в Android-версии.
+                VStack(spacing: 12) {
+                    Button("Изменение пароля") { model.subScreen = .password }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                    Button("Смена тарифного плана") { model.subScreen = .tariff }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                    Button("Добровольная блокировка") { model.subScreen = .voluntary }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, -16)
                 if model.state.accounts.isEmpty {
                     Text("Услуг не найдено").frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -630,6 +636,7 @@ struct NewsView: View {
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
                     .frame(maxWidth: .infinity)
+                    .padding(.horizontal, -16)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
                     Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
