@@ -322,15 +322,16 @@ struct TariffView: View {
                 Text("Если Вы решили изменить тариф, но не знаете какой выбрать — воспользуйтесь ")
                 Button("подбором тарифов") { VidikonLinks.open("https://vidikon.tv/") }.buttonStyle(.bordered)
                 Text("Смена тарифного плана осуществляется только при наличии технической возможности")
-                HStack {
+                // Строка как на Android: «звоните» и «изменить» в одной строке
+                // через «или»; кнопка появляется, только если кабинет подтвердил
+                // доступность смены тарифа (step=1 вернул учётные записи).
+                HStack(spacing: 6) {
                     Text("Чтобы оставить заявку ")
                     Button("звоните") { VidikonLinks.open("tel:+74912709709") }.buttonStyle(.bordered)
-                }
-                // Кнопка появляется, только если кабинет подтвердил доступность
-                // смены тарифа для этого аккаунта (step=1 вернул учётные записи).
-                if model.state.tariffAvailable == true {
-                    Button("Изменить") { model.openTariffList() }
-                        .buttonStyle(.bordered)
+                    if model.state.tariffAvailable == true {
+                        Text("или")
+                        Button("изменить") { model.openTariffList() }.buttonStyle(.bordered)
+                    }
                 }
             }
         }
