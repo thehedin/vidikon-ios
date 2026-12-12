@@ -801,6 +801,13 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         let created = WKWebView(frame: .zero, configuration: configuration)
         created.navigationDelegate = self
         created.uiDelegate = self
+        // WKWebView по умолчанию не помечает строку User-Agent словом
+        // «Safari»: часть сайтов (в том числе чат-виджет поддержки) по этому
+        // признаку выбирает другой режим работы и зависает на загрузке.
+        // Дополняем UA до вида настоящего Safari.
+        if let base = created.value(forKey: "userAgent") as? String, !base.contains("Safari/") {
+            created.customUserAgent = base + " Safari/604.1"
+        }
         created.allowsBackForwardNavigationGestures = true
         view = created
         load(created, profileKey: profileKey)
