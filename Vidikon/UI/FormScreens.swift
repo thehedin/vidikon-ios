@@ -639,9 +639,10 @@ struct PinSettingsView: View {
                     .foregroundStyle(VidikonPalette.onSurfaceVariant)
             }
             }
-            // Невидимый слой: тап мимо карточки закрывает диалог (затемнения нет).
+            // Затемнение до краёв экрана; тап мимо карточки закрывает диалог.
             if dialog != nil {
-                Color.clear
+                Rectangle()
+                    .fill(Color.black.opacity(0.3))
                     .contentShape(Rectangle())
                     .padding(.horizontal, -16)
                     .ignoresSafeArea()
@@ -686,6 +687,14 @@ struct PinSettingsView: View {
                 PinDots(filled: entry.count)
                 if let error {
                     Text(error).font(.caption).foregroundStyle(VidikonPalette.error)
+                }
+                if (item == .disable || item == .change), model.security.biometricEnabled {
+                    Button {
+                        Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
+                    } label: {
+                        Text("Вход по Face ID").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
                 // Своё цифровое поле: клавиатура устройства не вызывается,
                 // четыре цифры подтверждаются сами, без кнопки.
