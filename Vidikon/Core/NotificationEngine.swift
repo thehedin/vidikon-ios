@@ -223,6 +223,13 @@ enum NotificationPoster {
         return settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
     }
 
+    /// Разрешение ещё не спрашивали: первый показ системного диалога имеет
+    /// смысл только в этом состоянии.
+    static func needsPermissionPrompt() async -> Bool {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        return settings.authorizationStatus == .notDetermined
+    }
+
     static func showNews(_ text: String) async -> Bool {
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let heading = lines.first.flatMap { $0.count <= 60 ? String($0) : nil }

@@ -71,7 +71,8 @@ workflows:
             -archivePath build/Vidikon.xcarchive \
             -derivedDataPath build \
             -clonedSourcePackagesDirPath SourcePackages \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION=${BUILD_NUMBER:-1}
           mkdir -p Payload
           cp -r build/Vidikon.xcarchive/Products/Applications/Vidikon.app Payload/
           zip -qry Vidikon-unsigned.ipa Payload

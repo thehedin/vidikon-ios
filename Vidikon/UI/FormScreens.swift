@@ -114,8 +114,18 @@ struct PaymentHistoryView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Период истории").font(.subheadline.weight(.semibold))
                     HStack(spacing: 8) {
-                        DatePicker("От", selection: $from, displayedComponents: .date)
-                        DatePicker("До", selection: $to, displayedComponents: .date)
+                        // Свои подписи над полями: у компактного датапикера
+                        // встроенная подпись создаёт большой зазор до значения.
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("От").font(.caption).foregroundStyle(VidikonPalette.onSurfaceVariant)
+                            DatePicker("", selection: $from, displayedComponents: .date)
+                                .labelsHidden()
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("До").font(.caption).foregroundStyle(VidikonPalette.onSurfaceVariant)
+                            DatePicker("", selection: $to, displayedComponents: .date)
+                                .labelsHidden()
+                        }
                     }
                     Button("Показать") {
                         model.setPeriod(from: CabinetUIState.isoDate(from), to: CabinetUIState.isoDate(to))
@@ -277,32 +287,72 @@ struct NotificationSettingsView: View {
         let masterOn = preferences.master && systemEnabled
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Toggle("Получать уведомления", isOn: Binding(
-                    get: { masterOn },
-                    set: { checked in
-                        if !checked {
-                            var next = preferences
-                            next.master = false
-                            model.saveNotificationPreferences(next)
-                        } else {
-                            Task {
-                                let granted = await NotificationPoster.requestPermissionFromUser()
+                // Главный переключатель: контроль слева, подпись справа — как
+                // в Android-версии. Подпись переносится сама и не выталкивает
+                // переключатель за край экрана.
+                HStack(spacing: 8) {
+                    Toggle("", isOn: Binding(
+                        get: { masterOn },
+                        set: { checked in
+                            if !checked {
                                 var next = preferences
-                                next.master = granted
+                                next.master = false
                                 model.saveNotificationPreferences(next)
-                                systemEnabled = await NotificationPoster.notificationsAllowed()
+                            } else {
+                                Task {
+                                    let granted = await NotificationPoster.requestPermissionFromUser()
+                                    var next = preferences
+                                    next.master = granted
+                                    model.saveNotificationPreferences(next)
+                                    systemEnabled = await NotificationPoster.notificationsAllowed()
+                                }
                             }
                         }
+                    ))
+                    .labelsHidden()
+                    .fixedSize()
+                    Text("Получать уведомления")
+                    Spacer()
+                }
+                // Подпереключатели с отступом, как у чекбоксов в Android.
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: binding(\.news))
+                            .labelsHidden()
+                            .fixedSize()
+                            .disabled(!masterOn)
+                        Text("Новости")
+                            .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
+                        Spacer()
                     }
-                ))
-                Toggle("Новости", isOn: binding(\.news)).disabled(!masterOn)
-                Toggle("Недостаточно средств на счете", isOn: binding(\.balance)).disabled(!masterOn)
-                Toggle("Новые платежи", isOn: binding(\.payments)).disabled(!masterOn)
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: binding(\.balance))
+                            .labelsHidden()
+                            .fixedSize()
+                            .disabled(!masterOn)
+                        Text("Недостаточно средств на счете")
+                            .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
+                        Spacer()
+                    }
+                    HStack(spacing: 8) {
+                        Toggle("", isOn: binding(\.payments))
+                            .labelsHidden()
+                            .fixedSize()
+                            .disabled(!masterOn)
+                        Text("Новые платежи")
+                            .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
+                        Spacer()
+                    }
+                }
+                .padding(.leading, 32)
                 Button("Проверить уведомления") {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                         UIApplication.shared.open(url)
                     }
                 }
+                .buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
                 .disabled(!masterOn)
                 Text("Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе").font(.caption)
             }
@@ -407,6 +457,13 @@ struct VoluntaryBlockView: View {
         return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
     }
 
+    /// Версия для быстрой проверки, какая сборка стоит на устройстве.
+    private static var versionLine: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        return "версия \(version) (\(build))"
+    }
+
     private var previewShown: Binding<Bool> {
         Binding(
             get: { model.state.voluntaryPreview != nil },
@@ -458,6 +515,10 @@ struct PinSettingsView: View {
                     Text("Не удалось сохранить настройку. Попробуйте ещё раз.")
                         .font(.caption).foregroundStyle(VidikonPalette.error)
                 }
+                Spacer(minLength: 8)
+                Text("Видикон \(Self.versionLine)")
+                    .font(.caption2)
+                    .foregroundStyle(VidikonPalette.onSurfaceVariant)
             }
         }
         .task {

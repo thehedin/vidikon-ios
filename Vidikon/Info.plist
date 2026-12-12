@@ -29,8 +29,12 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Чат поддержки может использовать камеру для фото и сканов документов.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Видикон использует Face ID, чтобы открыть приложение на этом устройстве.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Чат поддержки может использовать микрофон для голосовых сообщений.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
