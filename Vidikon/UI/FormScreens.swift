@@ -654,6 +654,16 @@ struct PinSettingsView: View {
                     .padding(.horizontal, 24)
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .task(id: item) {
+                        // Face ID предлагается первым: при открытии диалога
+                        // подтверждения сканер вызывается сам, ввод PIN —
+                        // запасной путь (как в Android-версии).
+                        guard item == .disable || item == .change,
+                              model.security.biometricEnabled,
+                              biometricAvailable
+                        else { return }
+                        if await BiometricAuth.evaluate() { onAuthenticated(item) }
+                    }
             }
         }
         .task {
