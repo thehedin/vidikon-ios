@@ -110,6 +110,8 @@ struct CabinetUIState {
     var tariffChangeBusy = false
     var tariffChangeMessage: String?
     var tariffChangeMessageSuccess = false
+    /** null — проверка доступности ещё идёт; true/false — результат проверки. */
+    var tariffAvailable: Bool?
     var savedProfiles: [Profile] = []
     var activeProfileId: String?
     var profileBusy = false
@@ -755,6 +757,26 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
 
     // MARK: Смена тарифного плана
 
+    func checkTariffAvailability() {
+        if state.tariffListBusy || state.tariffChangeBusy { return }
+        let generation = nextOp()
+        Task {
+            do {
+                _ = try await read { try await $0.tariffChangeAccounts() }
+                guard self.opEpoch == generation else { return }
+                state.tariffAvailable = true
+            } catch is SessionExpiredError {
+                guard self.opEpoch == generation else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.tariffAvailable = false
+            }
+        }
+    }
+
     func openTariffList() {
         if state.tariffListBusy { return }
         state.tariffListBusy = true
@@ -1026,6 +1048,19 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
         state.message = nil
         state.profileMessage = nil
         state.successMessage = nil
+        // Состояние смены тарифа относится к профилю: сбрасываем, доступность
+        // перепроверяем после входа нового абонента.
+        state.tariffAvailable = nil
+        state.tariffAccounts = []
+        state.tariffOptions = []
+        state.tariffVgid = nil
+        state.tariffListBusy = false
+        state.tariffListMessage = nil
+        state.selectedTariff = nil
+        state.tariffChangeInfo = nil
+        state.tariffChangeBusy = false
+        state.tariffChangeMessage = nil
+        state.tariffChangeMessageSuccess = false
         let result: LoginResult
         do {
             result = try await next.login(login: target.login, password: target.password)
