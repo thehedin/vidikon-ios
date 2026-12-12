@@ -35,7 +35,7 @@ struct HomeView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 header
                 if let sub = model.subScreen {
                     subHeader(sub)
@@ -698,6 +698,11 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         // Данные формы — только в памяти: на диске следа не остаётся.
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        // window.open() и target=_blank должны работать, как в Android-версии:
+        // там окна отключены и запрос грузится в тот же WebView (а фильтр
+        // навигации решает — форма или наружу). Без этого чат-виджет поддержки
+        // на мобильной вёрстке просто ничего не делает при тапе.
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         let created = WKWebView(frame: .zero, configuration: configuration)
         created.navigationDelegate = self
         created.uiDelegate = self
@@ -814,6 +819,16 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
         alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(nil) })
         present(alert: alert, from: webView)
+    }
+
+    /// window.open() и target="_blank" (например, чат-виджет поддержки и
+    /// ссылки в шапке сайта). Отдельных окон, как и в Android-версии, не
+    /// создаём: запрос грузится в тот же WebView и проходит через общий
+    /// фильтр decidePolicyFor — форма останется внутри, остальное уйдёт наружу.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        webView.load(URLRequest(url: url))
+        return nil
     }
 
     private func present(alert: UIAlertController, from view: WKWebView) {
