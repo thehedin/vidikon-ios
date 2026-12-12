@@ -346,6 +346,69 @@ final class CabinetClient {
         throw CabinetFailure(message: errorText(page.html) ?? "Не удалось провести обещанный платеж")
     }
 
+    // MARK: Смена тарифного плана
+
+    /** step=1: учётные записи активной сессии, по которым доступна смена тарифа. */
+    func tariffChangeAccounts() async throws -> [TariffChangeAccount] {
+        let page = try await fetch("/api.php?r=internet/tariffChanging&step=1")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let accounts = parseTariffChangeAccounts(page.html)
+        guard !accounts.isEmpty else {
+            throw CabinetFailure(message: "Смена тарифа недоступна для этого аккаунта")
+        }
+        return accounts
+    }
+
+    /** step=2: тарифы, доступные для смены у выбранной учётной записи. */
+    func tariffOptions(vgid: String) async throws -> [TariffOption] {
+        let page = try await fetch("/api.php?r=internet/tariffChanging&step=2&params%5B2%5D%5Bvgid%5D=\(vgid)")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        let options = parseTariffOptions(page.html)
+        guard !options.isEmpty else {
+            throw CabinetFailure(message: "Тарифы, доступные для смены, не найдены")
+        }
+        return options
+    }
+
+    /** step=3: страница подтверждения — учётная запись, тариф, дата по умолчанию. */
+    func tariffChangeInfo(vgid: String, tarid: String) async throws -> TariffChangeInfo {
+        let path = "/api.php?r=internet/tariffChanging&step=3&params%5B2%5D%5Bvgid%5D=\(vgid)&params%5B3%5D%5Btarid%5D=\(tarid)"
+        let page = try await fetch(path)
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(page)
+        guard let info = parseTariffChangeInfo(page.html) else {
+            throw CabinetFailure(message: "Не удалось разобрать форму смены тарифа")
+        }
+        return info
+    }
+
+    /** POST step=4: планирует смену тарифа на выбранную дату. */
+    func submitTariffChange(vgid: String, tarid: String, date: String) async throws -> String {
+        let path = "/api.php?r=internet/tariffChanging&step=3&params%5B2%5D%5Bvgid%5D=\(vgid)&params%5B3%5D%5Btarid%5D=\(tarid)"
+        let response = try await submit(
+            path,
+            fields: [
+                ("language", "ru"),
+                ("step", "4"),
+                ("params[2][vgid]", vgid),
+                ("params[3][tarid]", tarid),
+                ("r", "internet/tariffChanging"),
+                ("params[4][changetime]", date),
+                ("yt0", "Сменить"),
+            ],
+            referer: CabinetEndpoint.baseURL + path
+        )
+        if looksLikeLogin(response) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(response)
+        // Форма смены всё ещё на странице — кабинет вернул ошибку.
+        if response.html.contains("changeTarBtn") {
+            throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
+        }
+        return "Смена тарифного плана запланирована"
+    }
+
     func profile() async throws -> ProfileInfo {
         let page = try await fetch("/api.php?r=profile/index")
         if looksLikeLogin(page) { throw SessionExpiredError() }

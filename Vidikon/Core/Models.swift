@@ -152,6 +152,28 @@ struct ProfileInfo: Equatable {
     var addressDetail: String? = nil
 }
 
+struct TariffOption: Equatable {
+    var tarid: String
+    var name: String
+    var description: String
+    var fee: String
+}
+
+struct TariffChangeAccount: Equatable {
+    var vgid: String
+    var account: String
+    var currentTariff: String
+    var fee: String
+}
+
+struct TariffChangeInfo: Equatable {
+    var vgid: String
+    var tarid: String
+    var account: String
+    var tariff: String
+    var defaultDate: String
+}
+
 struct VoluntaryBlockForm: Equatable {
     var agreement: String? = nil
     var agrmid: String? = nil

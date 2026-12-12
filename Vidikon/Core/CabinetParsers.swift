@@ -625,6 +625,64 @@ private func jsonFlexibleString(_ value: Any?, nested: String) -> String? {
     return nil
 }
 
+// MARK: Смена тарифного плана
+
+/// step=1: учётные записи активной сессии со ссылками на смену тарифа.
+func parseTariffChangeAccounts(_ html: String) -> [TariffChangeAccount] {
+    guard let doc = Soup.parse(html) else { return [] }
+    var accounts: [TariffChangeAccount] = []
+    for row in doc.select("tr[class*=tariff-changing-vgroups]") {
+        let classAttr = row.attr("class")
+        guard let vgid = classAttr.firstGroup(#"tariff-changing-vgroups-(\d+)"#) else { continue }
+        guard let link = row.first("a[href*=tariffChanging]") else { continue }
+        let cells = row.select("td")
+        accounts.append(TariffChangeAccount(
+            vgid: vgid,
+            account: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
+            currentTariff: cells.count > 1 ? cells[1].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            fee: cells.count > 2 ? cells[2].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        ))
+    }
+    return accounts
+}
+
+/// step=2: тарифы, доступные для смены.
+func parseTariffOptions(_ html: String) -> [TariffOption] {
+    guard let doc = Soup.parse(html) else { return [] }
+    var options: [TariffOption] = []
+    for row in doc.select("tr:has(a[href*=tariffChanging])") {
+        guard let link = row.first("a[href*=tariffChanging]") else { continue }
+        let href = link.attr("href")
+        guard let tarid = href.firstGroup(#"tarid%5D=(\d+)"#) else { continue }
+        let cells = row.select("td")
+        options.append(TariffOption(
+            tarid: tarid,
+            name: link.textValue().trimmingCharacters(in: .whitespacesAndNewlines),
+            description: cells.count > 1 ? cells[1].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : "",
+            fee: cells.count > 2 ? cells[2].textValue().trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        ))
+    }
+    return options
+}
+
+/// step=3: страница подтверждения — учётная запись, тариф, дата по умолчанию.
+func parseTariffChangeInfo(_ html: String) -> TariffChangeInfo? {
+    guard let doc = Soup.parse(html) else { return nil }
+    let vgid = doc.first("#params_2_vgid")?.attrText("value").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let tarid = doc.first("#params_3_tarid")?.attrText("value").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let defaultDate = doc.first("#params_4_changetime")?.attrText("value").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !vgid.isEmpty, !tarid.isEmpty else { return nil }
+    let account = html.firstGroup(#"(?s)Учётная запись:.*?<strong>([^<]+)</strong>"#) ?? ""
+    let tariff = html.firstGroup(#"(?s)Выбранный тарифный план:.*?<strong>([^<]+)</strong>"#) ?? ""
+    return TariffChangeInfo(
+        vgid: vgid,
+        tarid: tarid,
+        account: account.trimmingCharacters(in: .whitespacesAndNewlines),
+        tariff: tariff.trimmingCharacters(in: .whitespacesAndNewlines),
+        defaultDate: defaultDate
+    )
+}
+
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 

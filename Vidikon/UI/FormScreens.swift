@@ -324,8 +324,114 @@ struct TariffView: View {
                     Text("Чтобы оставить заявку ")
                     Button("звоните") { VidikonLinks.open("tel:+74912709709") }.buttonStyle(.bordered)
                 }
+                Button("Изменить") { model.openTariffList() }
+                    .buttonStyle(.bordered)
             }
         }
+    }
+}
+
+struct TariffListView: View {
+    @EnvironmentObject private var model: VidikonModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if model.state.tariffListBusy && model.state.tariffOptions.isEmpty {
+                    Text("Загружаем тарифы…")
+                    ProgressView()
+                }
+                if let message = model.state.tariffListMessage {
+                    Text(message).foregroundStyle(VidikonPalette.error)
+                    Button("Повторить") { model.openTariffList() }
+                        .buttonStyle(.bordered)
+                }
+                ForEach(model.state.tariffOptions, id: \.tarid) { option in
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(option.name).font(.headline)
+                            if !option.description.isEmpty {
+                                Text(option.description).font(.caption).lineLimit(3)
+                            }
+                            Text(option.fee).font(.caption)
+                        }
+                        Spacer()
+                        Button("Выбрать") { model.selectTariff(option) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding(12)
+                    .background(VidikonPalette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+    }
+}
+
+struct TariffChangeConfirmView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var date = Date()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.state.tariffChangeBusy && model.state.tariffChangeInfo == nil {
+                    Text("Готовим форму смены тарифа…")
+                    ProgressView()
+                }
+                if let info = model.state.tariffChangeInfo {
+                    Text("Внимание! Смена тарифного плана разрешена не ранее 1-го числа следующего календарного месяца после последней запланированной смены тарифа!")
+                        .font(.subheadline.weight(.semibold))
+                    ReadOnlyRow(label: "Учётная запись", value: info.account)
+                    ReadOnlyRow(label: "Выбранный тарифный план", value: info.tariff)
+                    HStack {
+                        Text("Дата смены тарифного плана:")
+                        Spacer()
+                        DatePicker("", selection: $date, in: firstOfNextMonth()..., displayedComponents: .date)
+                            .labelsHidden()
+                    }
+                    if let message = model.state.tariffChangeMessage {
+                        Text(message).foregroundStyle(model.state.tariffChangeMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
+                    }
+                    Button {
+                        model.submitTariffChange(date: CabinetUIState.isoDate(from: date))
+                    } label: {
+                        Text("Сменить").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.state.tariffChangeBusy)
+                    Button { model.subScreen = nil } label: {
+                        Text("Отменить").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(model.state.tariffChangeBusy)
+                }
+            }
+        }
+        .onAppear {
+            if let info = model.state.tariffChangeInfo, let parsed = parseISODate(info.defaultDate) {
+                date = parsed
+            } else {
+                date = firstOfNextMonth()
+            }
+        }
+    }
+
+    private func firstOfNextMonth() -> Date {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        var components = calendar.dateComponents([.year, .month], from: today)
+        components.month = (components.month ?? 1) + 1
+        components.day = 1
+        return calendar.date(from: components) ?? today
+    }
+
+    private func parseISODate(_ iso: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: iso)
     }
 }
 
