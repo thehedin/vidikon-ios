@@ -1,3 +1,4 @@
+import SafariServices
 import SwiftUI
 import UIKit
 import WebKit
@@ -704,6 +705,18 @@ struct NewsView: View {
 struct SupportView: View {
     @EnvironmentObject private var model: VidikonModel
     @ObservedObject var host: SupportWebViewHost
+
+    /// Чат поддержки открывается в системном Safari-контейнере: у него среда
+    /// и cookies настоящего Safari, где чат-виджет работает стабильно.
+    private func openSupportChat() {
+        guard let url = URL(string: "https://vidikon.tv/pismo/") else { return }
+        let safari = SFSafariViewController(url: url)
+        var top = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+            .first
+        while let presented = top?.presentedViewController { top = presented }
+        top?.present(safari, animated: true)
+    }
     var body: some View {
         VStack(spacing: 12) {
             VStack(spacing: 8) {
@@ -736,6 +749,15 @@ struct SupportView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+                // Встроенный WebView иногда «залипает» на загрузке чат-виджета,
+                // а в Safari он работает: даём надёжный путь через системный
+                // Safari-контейнер (та же среда и cookies, что у Safari).
+                Button {
+                    openSupportChat()
+                } label: {
+                    Text("Открыть чат поддержки").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
             }
             .padding(12)
             .background(VidikonPalette.card)
