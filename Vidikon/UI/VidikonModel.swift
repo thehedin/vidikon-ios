@@ -44,6 +44,7 @@ enum HomeTab: String, CaseIterable, Identifiable {
 
 enum HomeSubScreen: String, Identifiable {
     case pay, promised, history, password, tariff, tariffList, tariffChange, notifications, voluntary, addProfile
+    case marketAlbums, marketProducts, marketProduct
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -57,6 +58,11 @@ enum HomeSubScreen: String, Identifiable {
         case .notifications: return "Настройка рассылок"
         case .voluntary: return "Добровольная блокировка"
         case .addProfile: return "Добавить новый договор"
+        // У каталога заголовки динамические (название подборки/товара),
+        // здесь — запасные на время загрузки.
+        case .marketAlbums: return "Другие доступные тарифы"
+        case .marketProducts: return "Тарифы"
+        case .marketProduct: return "Тариф"
         }
     }
 }
@@ -120,6 +126,19 @@ struct CabinetUIState {
     var wipeRecovered = false
     var wipePending = false
 
+    // Каталог «Другие доступные тарифы» (VK-маркет, публичные данные).
+    var marketAlbums: [MarketAlbum] = []
+    var marketAlbumsBusy = false
+    var marketAlbumsMessage: String?
+    var marketAlbumID: String?
+    var marketAlbumTitle: String?
+    var marketProducts: [MarketProduct] = []
+    var marketProductsBusy = false
+    var marketProductsMessage: String?
+    var marketProduct: MarketProduct?
+    /// Каталог открыт с экрана смены тарифа («подбором тарифов»).
+    var marketFromTariff = false
+
     var activeProfile: Profile? { savedProfiles.first { $0.id == activeProfileId } }
     var sessionBusy: Bool {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
@@ -153,6 +172,7 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
     private var notificationRequestId = 0
 
     private var client = CabinetClient()
+    private let market = MarketClient()
     private let profiles = ProfileStore()
     private let legacy = LegacyCredentialStore()
     private let pin = PinStore()
@@ -864,6 +884,104 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
                 state.tariffChangeMessage = (error as? CabinetFailure)?.message ?? "Не удалось запланировать смену тарифа"
             }
         }
+    }
+
+    // MARK: Каталог «Другие доступные тарифы» (VK-маркет, публичные данные)
+
+    /// Вход в каталог с вкладки «Тарифы и услуги».
+    func openMarketCatalog() {
+        state.marketFromTariff = false
+        subScreen = .marketAlbums
+    }
+
+    /// Вход в каталог с экрана смены тарифа («подбором тарифов»):
+    /// «Назад» из подборок вернёт туда же, а не на вкладку.
+    func openTariffCatalog() {
+        state.marketFromTariff = true
+        subScreen = .marketAlbums
+    }
+
+    /// Подборки каталога: загрузка при открытии экрана.
+    func openMarketAlbums() {
+        if state.marketAlbumsBusy || state.marketProductsBusy { return }
+        state.marketAlbumsBusy = true
+        state.marketAlbumsMessage = nil
+        let generation = nextOp()
+        Task {
+            do {
+                let albums = try await market.albums()
+                guard self.opEpoch == generation else { return }
+                state.marketAlbums = albums
+                state.marketAlbumsBusy = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.marketAlbumsBusy = false
+                state.marketAlbumsMessage =
+                    (error as? CabinetFailure)?.message ?? "Не удалось загрузить каталог"
+            }
+        }
+    }
+
+    /// Товары выбранной подборки: загрузка при открытии экрана.
+    func openMarketAlbum(_ album: MarketAlbum) {
+        loadMarketProducts(albumID: album.id, albumTitle: album.title)
+    }
+
+    /// Повтор после ошибки на экране товаров: та же подборка.
+    func retryMarketProducts() {
+        guard let albumID = state.marketAlbumID else { return }
+        loadMarketProducts(albumID: albumID, albumTitle: state.marketAlbumTitle)
+    }
+
+    private func loadMarketProducts(albumID: String, albumTitle: String?) {
+        if state.marketAlbumsBusy || state.marketProductsBusy { return }
+        state.marketAlbumID = albumID
+        state.marketAlbumTitle = albumTitle
+        state.marketProducts = []
+        state.marketProductsBusy = true
+        state.marketProductsMessage = nil
+        state.marketProduct = nil
+        subScreen = .marketProducts
+        let generation = nextOp()
+        Task {
+            do {
+                let products = try await market.products(albumID: albumID)
+                guard self.opEpoch == generation else { return }
+                state.marketProducts = products
+                state.marketProductsBusy = false
+            } catch is CancellationError {
+                return
+            } catch {
+                guard self.opEpoch == generation else { return }
+                state.marketProductsBusy = false
+                state.marketProductsMessage =
+                    (error as? CabinetFailure)?.message ?? "Не удалось загрузить тарифы"
+            }
+        }
+    }
+
+    /// Детальный экран товара: данные уже в состоянии, сеть не нужна.
+    func openMarketProduct(_ product: MarketProduct) {
+        state.marketProduct = product
+        subScreen = .marketProduct
+    }
+
+    /// Выход с экранов каталога: состояние сбрасываем целиком,
+    /// следующий вход загрузит свежие данные из VK.
+    func closeMarketCatalog() {
+        if state.marketAlbumsBusy || state.marketProductsBusy { return }
+        state.marketAlbums = []
+        state.marketAlbumsBusy = false
+        state.marketAlbumsMessage = nil
+        state.marketAlbumID = nil
+        state.marketAlbumTitle = nil
+        state.marketProducts = []
+        state.marketProductsBusy = false
+        state.marketProductsMessage = nil
+        state.marketProduct = nil
+        state.marketFromTariff = false
     }
 
     /// Запуск переключения абонента. Возвращает false, если переключение

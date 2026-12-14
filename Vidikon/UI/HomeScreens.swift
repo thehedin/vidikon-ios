@@ -52,7 +52,7 @@ struct HomeView: View {
                         Spacer()
                         logoutButton
                     }
-                    Text(sub.title)
+                    Text(subScreenTitle(sub))
                         .font(.title3)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -164,7 +164,12 @@ struct HomeView: View {
             case .voluntary where model.state.voluntaryForm == nil && !model.state.voluntaryBusy:
                 loadedSubscreen = screen
                 model.openVoluntary()
+            case .marketAlbums where model.state.marketAlbums.isEmpty && model.state.marketAlbumsMessage == nil:
+                loadedSubscreen = screen
+                model.openMarketAlbums()
             default:
+                // Загрузки остальных подэкранов запускаются действиями
+                // пользователя (кнопки, тапы), здесь их не повторяем.
                 loadedSubscreen = screen
             }
         }
@@ -424,6 +429,9 @@ struct HomeView: View {
         case .notifications: NotificationSettingsView()
         case .voluntary: VoluntaryBlockView()
         case .addProfile: AddProfileView()
+        case .marketAlbums: MarketAlbumsView()
+        case .marketProducts: MarketProductsView()
+        case .marketProduct: MarketProductView()
         }
     }
 
@@ -432,12 +440,43 @@ struct HomeView: View {
         // busy висеть, а поздний ответ изменил бы уже другой экран.
         if model.state.paymentBusy || model.state.passwordChangeBusy
             || model.state.voluntaryBusy || model.state.profileBusy
-            || model.state.tariffListBusy || model.state.tariffChangeBusy { return }
+            || model.state.tariffListBusy || model.state.tariffChangeBusy
+            || model.state.marketAlbumsBusy || model.state.marketProductsBusy { return }
+        // Каталог навигируется стеком (как в Android-версии): с карточки
+        // товара — к списку товаров, со списка — к подборкам, из подборок —
+        // туда, откуда открыли («Тарифы и услуги» или смена тарифа).
+        if model.subScreen == .marketProduct {
+            model.subScreen = .marketProducts
+            return
+        }
+        if model.subScreen == .marketProducts {
+            model.subScreen = .marketAlbums
+            return
+        }
+        if model.subScreen == .marketAlbums {
+            let fromTariff = model.state.marketFromTariff
+            model.closeMarketCatalog()
+            loadedSubscreen = nil
+            model.subScreen = fromTariff ? .tariff : nil
+            return
+        }
         if model.subScreen == .addProfile { model.clearProfileMessage() }
         model.subScreen = nil
         loadedSubscreen = nil
         model.closePayment()
         model.closeVoluntary()
+    }
+
+    /// Заголовок подэкрана; у каталога он зависит от того, что открыто.
+    private func subScreenTitle(_ sub: HomeSubScreen) -> String {
+        switch sub {
+        case .marketProducts:
+            return model.state.marketAlbumTitle?.nilIfBlank ?? "Тарифы"
+        case .marketProduct:
+            return model.state.marketProduct?.title.nilIfBlank ?? "Тариф"
+        default:
+            return sub.title
+        }
     }
 
     private func profileBalance(_ profile: Profile) -> String {
@@ -655,6 +694,13 @@ struct ServicesView: View {
                     .background(VidikonPalette.card)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
+                // Кнопка каталога сразу под карточкой учётки, с тем же
+                // отступом. Каталог VK не зависит от учётных записей:
+                // кнопка доступна всегда.
+                Button { model.openMarketCatalog() } label: {
+                    Text("Другие доступные тарифы").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
             }
         }
     }
