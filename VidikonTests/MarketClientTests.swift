@@ -62,7 +62,7 @@ final class MarketClientTests: XCTestCase {
     func testProductImageFromNestedThumbs() {
         // Второй формат VK: thumbs — массив массивов размеров.
         let product = client.parseProducts(
-            #"{"response":{"items":[{"id":7,"title":"ТВ","thumbs":[[{"width":75,"height":90,"url":"https://img.test/n75.jpg"},{"width":300,"height":360,"url":"https://img.test/n300.jpg"}]}]}}"#
+            #"{"response":{"items":[{"id":7,"title":"ТВ","thumbs":[[{"width":75,"height":90,"url":"https://img.test/n75.jpg"},{"width":300,"height":360,"url":"https://img.test/n300.jpg"}]]}]}}"#
         ).first
         XCTAssertEqual("https://img.test/n300.jpg", product?.imageURL)
     }
