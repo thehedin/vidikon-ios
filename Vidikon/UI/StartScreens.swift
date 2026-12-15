@@ -1168,7 +1168,6 @@ private struct EveningOverlay: View {
     var body: some View {
         GeometryReader { geo in
             let moon = CGPoint(x: geo.size.width * 0.75, y: geo.size.height * 0.22)
-            let radius = geo.size.height * 0.05
             ZStack {
                 Circle()
                     .fill(
@@ -1184,16 +1183,31 @@ private struct EveningOverlay: View {
                     )
                     .frame(width: geo.size.height * 0.32, height: geo.size.height * 0.32)
                     .position(moon)
-                ZStack {
-                    Circle()
-                        .fill(Color(red: 1, green: 0.953, blue: 0.812))
-                    Circle()
-                        .fill(Color(red: 0.051, green: 0.165, blue: 0.322).opacity(0.001))
-                        .frame(width: radius * 1.84, height: radius * 1.84)
-                        .offset(x: radius * 0.62, y: -radius * 0.36)
+                // Полумесяц: рисуем круг луны, затем «вытираем» смещённый
+                // круг (clear-блендом) — сквозь вырез виден градиент неба.
+                Canvas { context, size in
+                    let radius = size.height * 0.05
+                    context.fill(
+                        Path(ellipseIn: CGRect(
+                            x: moon.x - radius,
+                            y: moon.y - radius,
+                            width: radius * 2,
+                            height: radius * 2,
+                        )),
+                        with: .color(Color(red: 1, green: 0.953, blue: 0.812)),
+                    )
+                    let cut = Path(
+                        ellipseIn: CGRect(
+                            x: moon.x + radius * 0.62 - radius * 0.92,
+                            y: moon.y - radius * 0.36 - radius * 0.92,
+                            width: radius * 1.84,
+                            height: radius * 1.84,
+                        ),
+                    )
+                    context.blendMode = .clear
+                    context.fill(cut, with: .color(.black))
                 }
-                .frame(width: radius * 2, height: radius * 2)
-                .position(moon)
+                .frame(width: geo.size.width, height: geo.size.height)
                 ForEach(0..<24, id: \.self) { index in
                     let seed = Double((index * 137) % 100) / 100
                     let seed2 = Double((index * 61) % 100) / 100

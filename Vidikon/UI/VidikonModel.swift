@@ -947,7 +947,7 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
                 state.checkAddressDb = db
                 state.checkStreetsBusy = false
                 state.checkStreetsMessage = nil
-            } catch is CancellationException {
+            } catch is CancellationError {
                 // Игнорируем: отменённая загрузка не показатель ошибки.
             } catch {
                 state.checkStreetsBusy = false
@@ -1029,7 +1029,7 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
             } else {
                 onError(result.message ?? "Не удалось отправить заявку. Попробуйте позже.")
             }
-        } catch is CancellationException {
+        } catch is CancellationError {
             // Отменённая отправка не показатель ошибки.
         } catch {
             onError(
