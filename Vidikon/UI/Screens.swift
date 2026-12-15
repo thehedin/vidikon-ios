@@ -1,28 +1,37 @@
 import LocalAuthentication
+import UIKit
 import SwiftUI
 
 enum VidikonPalette {
-    // Палитра повторяет базовую светлую схему Material 3, как в
-    // Android-версии (там MaterialTheme используется без переопределений).
-    static let canvas = Color(red: 1.0, green: 0.984, blue: 0.996)        // surface #FFFBFE
-    static let ink = Color(red: 0.110, green: 0.106, blue: 0.122)         // onSurface #1C1B1F
-    static let primary = Color(red: 0.404, green: 0.314, blue: 0.643)     // primary #6750A4
-    static let primaryContainer = Color(red: 0.918, green: 0.867, blue: 1.0)      // #EADDFF
-    static let onPrimaryContainer = Color(red: 0.129, green: 0.0, blue: 0.365)    // #21005D
-    static let secondaryContainer = Color(red: 0.910, green: 0.871, blue: 0.973)  // #E8DEF8
-    static let onSecondaryContainer = Color(red: 0.114, green: 0.098, blue: 0.169) // #1D192B
-    static let onSurfaceVariant = Color(red: 0.286, green: 0.271, blue: 0.310)    // #49454F
-    static let outline = Color(red: 0.475, green: 0.455, blue: 0.494)             // outline #79747E
-    static let error = Color(red: 0.702, green: 0.149, blue: 0.118)       // error #B3261E
-    static let onErrorContainer = Color(red: 0.255, green: 0.055, blue: 0.043)    // #410E0B
-    static let errorFill = Color(red: 0.976, green: 0.871, blue: 0.863)   // errorContainer #F9DEDC
-    static let successFill = primaryContainer
-    static let card = Color(red: 0.902, green: 0.878, blue: 0.914)        // surfaceContainerHighest #E6E0E9
+    // Фирменная схема: синий Видикон #00A0E0, светло-серый фон и белые
+    // карточки — как в финальной Android-версии (см. ui/Theme.kt).
+    static let canvas = Color(red: 0.949, green: 0.949, blue: 0.949)      // #F2F2F2
+    static let ink = Color(red: 0.122, green: 0.106, blue: 0.125)         // #1F1B20
+    static let primary = Color(red: 0.0, green: 0.627, blue: 0.878)      // #00A0E0
+    static let primaryContainer = Color(red: 0.749, green: 0.902, blue: 0.969)   // #BFE6F7
+    static let onPrimaryContainer = Color(red: 0.0, green: 0.204, blue: 0.294)   // #00344B
+    static let secondaryContainer = Color(red: 0.827, green: 0.933, blue: 0.976) // #D3EEF9
+    static let onSecondaryContainer = Color(red: 0.0, green: 0.204, blue: 0.294) // #00344B
+    static let onSurfaceVariant = Color(red: 0.263, green: 0.278, blue: 0.306)   // #43474E
+    static let outline = Color(red: 0.851, green: 0.867, blue: 0.882)            // #D9DDE1
+    static let error = Color(red: 0.702, green: 0.149, blue: 0.118)       // #B3261E
+    static let onErrorContainer = Color(red: 0.702, green: 0.149, blue: 0.118)   // #B3261E
+    static let errorFill = Color(red: 0.992, green: 0.925, blue: 0.918)  // #FDECEA
+    static let successFill = Color(red: 0.902, green: 0.965, blue: 0.918)        // #E6F6EA
+    static let card = Color.white                                         // белые карточки на сером фоне
+    // Шапки стартовых экранов: вертикальный градиент из трёх синих.
+    static let headerBlue = Color(red: 0.0, green: 0.561, blue: 0.788)    // #008FC9
+    static let headerBlueLight = Color(red: 0.169, green: 0.69, blue: 0.91)      // #2BB0E8
+    static let buttonDisabled = Color(red: 0.749, green: 0.902, blue: 0.969)     // #BFE6F7
 }
 
 struct VidikonRoot: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
+    // Приветствие после входа: показывается при каждом переходе
+    // «нет сессии → сессия» в этой сессии процесса, включая автовход.
+    @State private var showGreeting = false
+    @State private var greetingSeen = false
 
     var body: some View {
         ZStack {
@@ -32,7 +41,17 @@ struct VidikonRoot: View {
             } else if model.state.token == nil && model.state.pendingToken != nil {
                 ForcePasswordView()
             } else if model.state.token == nil {
-                LoginView()
+                StartFlowView()
+            } else if showGreeting {
+                // Под приветствием остаётся экран логина: круг-приветствие
+                // раскрывается из места кнопки «Войти» прямо поверх него.
+                ZStack {
+                    LoginView()
+                    GreetingView(
+                        name: greetingName(model.state.activeProfile?.fio),
+                        onFinished: { showGreeting = false },
+                    )
+                }
             } else {
                 HomeView()
             }
@@ -45,6 +64,15 @@ struct VidikonRoot: View {
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
         .onAppear { model.initialize() }
+        .onChange(of: model.state.token) { token in
+            if token == nil {
+                greetingSeen = false
+                showGreeting = false
+            } else if !greetingSeen {
+                greetingSeen = true
+                showGreeting = true
+            }
+        }
         .task(id: model.pendingNotification?.id) {
             guard let request = model.pendingNotification else { return }
             // Тап по уведомлению: ждём снятия замка, завершения навязанной
@@ -221,54 +249,136 @@ struct PinKey: View {
 
 struct LoginView: View {
     @EnvironmentObject private var model: VidikonModel
+    var onBack: (() -> Void)? = nil
     @State private var login = ""
     @State private var password = ""
+    @State private var revealPassword = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if model.state.savedProfiles.isEmpty {
-                    Text("Видикон").font(.largeTitle).frame(maxWidth: .infinity)
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 0) {
+                // Синий брендированный хедер: логотип и заголовок «Вход».
+                ZStack {
+                    LinearGradient(
+                        colors: [
+                            VidikonPalette.headerBlue,
+                            VidikonPalette.primary,
+                            VidikonPalette.headerBlueLight,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom,
+                    )
+                    VStack(spacing: 14) {
+                        Image("StartLogo")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 160)
+                        Text("Вход")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                    }
+                    .padding(.top, 26)
+                    .padding(.bottom, 42)
                 }
-                Text("Вход в личный кабинет").font(.title2)
-                TextField("Логин", text: $login).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
-                SecureField("Пароль", text: $password).textFieldStyle(.roundedBorder)
-                Button {
-                    model.login(login, password: password)
-                } label: {
-                    Text("Войти").frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(model.state.loading || model.state.wipePending || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-                if model.state.loading { ProgressView() }
-                if let success = model.state.successMessage { MessageCard(text: success, error: false) }
-                if let message = model.state.message { MessageCard(text: message, error: true) }
-                if !model.state.savedProfiles.isEmpty {
-                    Text("Сохранённые абоненты").font(.headline)
-                    ForEach(model.state.savedProfiles, id: \.id) { profile in
-                        Button {
-                            login = profile.login
-                            password = profile.password
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(profile.contract?.nilIfBlank ?? profile.login).font(.headline)
-                                    Text(profile.address?.nilIfBlank ?? profile.login).font(.caption)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing) {
-                                    if profile.id == model.state.activeProfileId {
-                                        Text("Активный").font(.caption).foregroundStyle(VidikonPalette.primary)
-                                    }
-                                    Text("Выбрать").foregroundStyle(VidikonPalette.primary)
-                                }
-                            }
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 24, bottomTrailingRadius: 24))
+                .overlay(alignment: .topLeading) {
+                    if let onBack {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(Color.white.opacity(0.22)))
                         }
-                        .buttonStyle(.plain)
+                        .padding(.top, 8)
+                        .padding(.leading, 12)
                     }
                 }
+                // Карточка формы наплывает на скруглённый низ хедера.
+                VStack(spacing: 16) {
+                    StartField(label: "Логин", text: $login)
+                        .textInputAutocapitalization(.never)
+                    StartField(label: "Пароль", text: $password, isPassword: true)
+                    // Пока не завершён прерванный выход, вход закрыт: новый
+                    // профиль был бы стёрт при следующем старте.
+                    Button {
+                        model.login(login, password: password)
+                    } label: {
+                        Group {
+                            if model.state.loading {
+                                LogoLoader()
+                                    .frame(width: 30, height: 30)
+                            } else {
+                                Text("Войти")
+                                    .font(.system(size: 17, weight: .semibold))
+                            }
+                        }
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 52)
+                    }
+                    .buttonStyle(PressScaleButtonStyle())
+                    .background(
+                        Capsule().fill(
+                            model.state.loading
+                                ? VidikonPalette.primary
+                                : VidikonPalette.buttonDisabled,
+                        ),
+                    )
+                    .disabled(
+                        model.state.loading || model.state.wipePending
+                            || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty,
+                    )
+                    Link("Забыли пароль?", destination: URL(string: "tel:+74912709709")!)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(VidikonPalette.primary)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 14)
+                        .fill(Color.white)
+                        .shadow(color: .black.opacity(0.1), radius: 12, y: 6),
+                )
+                .padding(.horizontal, 16)
+                .padding(.top, 20)
+                .padding(.bottom, 8)
+                .offset(y: -20)
+
+                VStack(spacing: 12) {
+                    if let success = model.state.successMessage { MessageCard(text: success, error: false) }
+                    if let message = model.state.message { MessageCard(text: message, error: true) }
+                    if !model.state.savedProfiles.isEmpty {
+                        Text("Сохранённые абоненты").font(.headline)
+                        ForEach(model.state.savedProfiles, id: \.id) { profile in
+                            Button {
+                                login = profile.login
+                                password = profile.password
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(profile.contract?.nilIfBlank ?? profile.login).font(.headline)
+                                        Text(profile.address?.nilIfBlank ?? profile.login).font(.caption)
+                                    }
+                                    Spacer()
+                                    VStack(alignment: .trailing) {
+                                        if profile.id == model.state.activeProfileId {
+                                            Text("Активный").font(.caption).foregroundStyle(VidikonPalette.primary)
+                                        }
+                                        Text("Выбрать").foregroundStyle(VidikonPalette.primary)
+                                    }
+                                }
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(VidikonPalette.canvas))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Spacer(minLength: 24)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }
-            .padding(16)
         }
         .onAppear {
             if login.isEmpty, let active = model.state.activeProfile { login = active.login }
