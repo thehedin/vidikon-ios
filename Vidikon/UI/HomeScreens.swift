@@ -61,12 +61,18 @@ struct HomeView: View {
                     // полю формы не конкурируют.
                     subContent(sub)
                         .padding(.top, 8)
+                        .transition(.asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .leading).combined(with: .opacity),
+                        ))
                 } else {
                     header
                     messages
                     if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
                     Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
                     tabContent
+                        .id(model.tab)
+                        .transition(.opacity.combined(with: .move(edge: .trailing)))
                     // Панель вкладок прижата к низу экрана (как bottomBar
                     // в Android-версии), иначе на коротких вкладках весь
                     // контент всплывает в вертикальный центр.
@@ -74,6 +80,8 @@ struct HomeView: View {
                     tabBar
                 }
             }
+            .animation(.easeInOut(duration: 0.25), value: model.subScreen)
+            .animation(.easeInOut(duration: 0.22), value: model.tab)
             // Панель договоров — на верхнем уровне ZStack: если держать её
             // оверлеем у шапки, контент вкладки рисуется поверх панели и
             // «роняет» её под основной экран. Задник ловит тапы вне списка

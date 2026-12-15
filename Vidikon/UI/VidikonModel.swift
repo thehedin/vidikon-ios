@@ -139,6 +139,22 @@ struct CabinetUIState {
     /// Каталог открыт с экрана смены тарифа («подбором тарифов»).
     var marketFromTariff = false
 
+    // Подключение: заявка «Стать клиентом» и «Проверка возможности подключения».
+    var leadBusy = false
+    /// Заявка отправлена — экран успеха.
+    var leadDone = false
+    var leadMessage: String?
+    /// Улицы для проверки (action=city сайта).
+    var checkStreets: [String] = []
+    var checkStreetsBusy = false
+    var checkStreetsMessage: String?
+    /// База адресов (улица → дома) со страницы сайта.
+    var checkAddressDb: AddressDb?
+    var checkBusy = false
+    /// Проверка отправлена — экран успеха.
+    var checkDone = false
+    var checkMessage: String?
+
     var activeProfile: Profile? { savedProfiles.first { $0.id == activeProfileId } }
     var sessionBusy: Bool {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
@@ -179,6 +195,9 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
     private let notifications = NotificationStateStore()
     private let engine = NotificationEngine()
     private let gate = SessionGate()
+    private let connect = ConnectClient()
+    private let captchaTokens = CaptchaTokenProvider.shared
+    private var connectTask: Task<Void, Never>?
     private var generation = 0
     private var opEpoch = 0
     private var backup: SessionBackup?
@@ -889,6 +908,152 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
     // MARK: Каталог «Другие доступные тарифы» (VK-маркет, публичные данные)
 
     /// Вход в каталог с вкладки «Тарифы и услуги».
+    // --- Подключение: заявка «Стать клиентом» и «Проверка возможности подключения». ---
+
+    /// Вход на экран заявки: сбрасываем прошлое состояние формы.
+    func openLeadForm() {
+        state.leadBusy = false
+        state.leadDone = false
+        state.leadMessage = nil
+    }
+
+    /// Вход на экран проверки: адреса всегда тянутся с сайта заново.
+    func openConnectionCheck() {
+        state.checkStreets = []
+        state.checkStreetsBusy = false
+        state.checkStreetsMessage = nil
+        state.checkAddressDb = nil
+        state.checkBusy = false
+        state.checkDone = false
+        state.checkMessage = nil
+        loadConnectionCheckData()
+    }
+
+    func retryConnectionCheckData() {
+        loadConnectionCheckData()
+    }
+
+    private func loadConnectionCheckData() {
+        guard !state.checkStreetsBusy else { return }
+        state.checkStreetsBusy = true
+        state.checkStreetsMessage = nil
+        connectTask?.cancel()
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let streets = try await connect.streets()
+                let db = try await connect.addressDb()
+                state.checkStreets = streets
+                state.checkAddressDb = db
+                state.checkStreetsBusy = false
+                state.checkStreetsMessage = nil
+            } catch is CancellationException {
+                // Игнорируем: отменённая загрузка не показатель ошибки.
+            } catch {
+                state.checkStreetsBusy = false
+                state.checkStreetsMessage =
+                    (error as? LocalizedError)?.errorDescription
+                    ?? "Не удалось загрузить адреса. Проверьте интернет и попробуйте ещё раз."
+            }
+        }
+    }
+
+    /// Отправка заявки «Оставить заявку» (Имя + Телефон).
+    func submitLead(name: String, phone: String) {
+        guard !state.leadBusy else { return }
+        state.leadBusy = true
+        state.leadMessage = nil
+        connectTask?.cancel()
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            await submitConnect(
+                onSuccess: {
+                    self.state.leadBusy = false
+                    self.state.leadDone = true
+                    self.state.leadMessage = nil
+                },
+                onError: { text in
+                    self.state.leadBusy = false
+                    self.state.leadMessage = text
+                },
+            ) { token in
+                try await self.connect.submitLead(name: name, phone: phone, captchaToken: token)
+            }
+        }
+    }
+
+    /// Отправка «Проверки возможности подключения».
+    func submitConnectionCheck(street: String, building: String, flat: String, name: String, phone: String) {
+        guard !state.checkBusy else { return }
+        state.checkBusy = true
+        state.checkMessage = nil
+        connectTask?.cancel()
+        connectTask = Task { [weak self] in
+            guard let self else { return }
+            await submitConnect(
+                onSuccess: {
+                    self.state.checkBusy = false
+                    self.state.checkDone = true
+                    self.state.checkMessage = nil
+                },
+                onError: { text in
+                    self.state.checkBusy = false
+                    self.state.checkMessage = text
+                },
+            ) { token in
+                try await self.connect.submitConnectionCheck(
+                    street: street,
+                    building: building,
+                    flat: flat,
+                    name: name,
+                    phone: phone,
+                    captchaToken: token,
+                )
+            }
+        }
+    }
+
+    private func submitConnect(
+        onSuccess: @escaping () -> Void,
+        onError: @escaping (String) -> Void,
+        send: @escaping (String) async throws -> FormSubmitResult,
+    ) async {
+        do {
+            guard let token = await captchaTokens.token() else {
+                onError("Не удалось пройти проверку защиты. Попробуйте ещё раз.")
+                return
+            }
+            let result = try await send(token)
+            if result.success {
+                onSuccess()
+            } else {
+                onError(result.message ?? "Не удалось отправить заявку. Попробуйте позже.")
+            }
+        } catch is CancellationException {
+            // Отменённая отправка не показатель ошибки.
+        } catch {
+            onError(
+                (error as? LocalizedError)?.errorDescription
+                    ?? "Не удалось отправить заявку. Проверьте интернет и попробуйте ещё раз."
+            )
+        }
+    }
+
+    /// Выход с экранов подключения: состояние формы и загрузка сбрасываются.
+    func closeConnectScreens() {
+        connectTask?.cancel()
+        state.leadBusy = false
+        state.leadDone = false
+        state.leadMessage = nil
+        state.checkStreets = []
+        state.checkStreetsBusy = false
+        state.checkStreetsMessage = nil
+        state.checkAddressDb = nil
+        state.checkBusy = false
+        state.checkDone = false
+        state.checkMessage = nil
+    }
+
     func openMarketCatalog() {
         state.marketFromTariff = false
         subScreen = .marketAlbums
