@@ -24,6 +24,7 @@ struct StartFlowView: View {
                         // Каталог навигируется через model.subScreen —
                         // на изменения ниже реагирует onChange.
                         model.openMarketCatalog()
+                        model.openMarketAlbums()
                         animate(.marketAlbums)
                     },
                     onConnectionCheck: { animate(.check) },
@@ -36,7 +37,7 @@ struct StartFlowView: View {
                 ConnectionCheckView(onBack: { animateBack(.welcome) })
             case .marketAlbums:
                 StartMarketHost(
-                    title: "Другие доступные тарифы",
+                    title: "Тарифы Видикон",
                     onBack: {
                         model.closeMarketCatalog()
                         animateBack(.welcome)
@@ -72,10 +73,17 @@ struct StartFlowView: View {
             // тапы по подборкам/товарам меняют его изнутри экранов.
             guard isMarket(screen) else { return }
             switch sub {
-            case .marketProducts: animate(.marketProducts)
-            case .marketProduct: animate(.marketProduct)
-            case .marketAlbums: animate(.marketAlbums)
-            default: break
+            case .marketAlbums where model.state.marketAlbums.isEmpty && model.state.marketAlbumsMessage == nil:
+                model.openMarketAlbums()
+                animate(.marketAlbums)
+            case .marketProducts:
+                animate(.marketProducts)
+            case .marketProduct:
+                animate(.marketProduct)
+            case .marketAlbums:
+                animate(.marketAlbums)
+            default:
+                break
             }
         }
     }
@@ -186,13 +194,13 @@ struct WelcomeView: View {
                     )
                     ActionCard(
                         icon: "tag",
-                        title: "Узнать тарифы Видикон",
+                        title: "Тарифы Видикон",
                         hint: "Интернет и ТВ для вашего дома",
                         action: onTariffs,
                     )
                     ActionCard(
                         icon: "mappin.and.ellipse",
-                        title: "Проверка возможности подключения",
+                        title: "Проверка\nвозможности подключения",
                         hint: "Введите свой адрес, и мы проверим, можно ли к вам подключить услуги Видикон",
                         action: onConnectionCheck,
                     )
@@ -578,7 +586,7 @@ struct ConnectionCheckView: View {
                         PickerRow(label: "Улица", value: street, enabled: !model.state.checkStreets.isEmpty) {
                             streetPickerShown = true
                         }
-                        PickerRow(label: "Здание", value: building, enabled: !street.isEmpty) {
+                        PickerRow(label: "Дом", value: building, enabled: !street.isEmpty) {
                             buildingPickerShown = true
                         }
                         StartField(label: "Квартира", text: $flat)
@@ -801,7 +809,7 @@ struct BuildingPickerSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Выберите здание")
+            Text("Выберите дом")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(VidikonPalette.ink)
             if houses.isEmpty {
