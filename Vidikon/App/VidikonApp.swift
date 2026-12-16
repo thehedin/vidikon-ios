@@ -32,6 +32,14 @@ struct VidikonApp: App {
                 .preferredColorScheme(.light)
                 .environmentObject(lock)
                 .environmentObject(model)
+                .task {
+                    // Разрешение на уведомления спрашиваем сразу при первой
+                    // установке: пока статус notDetermined, диалог показывается
+                    // ровно один раз, повторных просьб после отказа нет.
+                    if await NotificationPoster.needsPermissionPrompt() {
+                        await NotificationPoster.requestPermissionFromUser()
+                    }
+                }
         }
     }
 }
