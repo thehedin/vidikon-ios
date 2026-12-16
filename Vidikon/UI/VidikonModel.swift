@@ -123,6 +123,9 @@ struct CabinetUIState {
     var profileBusy = false
     var profileMessage: String?
     var profilesLoaded = false
+    /** Идёт автоматический вход по сохранённому профилю при старте:
+     *  стартовый флоу не показываем — только брендовый сплэш. */
+    var autoLoggingIn = false
     var wipeRecovered = false
     var wipePending = false
 
@@ -237,12 +240,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                state.pendingToken == nil,
                !state.loading,
                !state.profileBusy {
-                login(active.login, password: active.password)
+                login(active.login, password: active.password, auto: true)
             }
         }
     }
 
-    func login(_ login: String, password: String) {
+    func login(_ login: String, password: String, auto: Bool = false) {
         if state.loading || state.profileBusy { return }
         if state.wipePending {
             state.message = WipeMessage.stillDeleting
@@ -250,6 +253,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
         let generation = bump()
         state.loading = true
+        state.autoLoggingIn = auto
         state.message = nil
         state.successMessage = nil
         state.profileMessage = nil
@@ -262,6 +266,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             } catch {
                 guard self.generation == generation else { return }
                 state.loading = false
+                state.autoLoggingIn = false
                 state.message = (error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету"
                 return
             }
@@ -274,6 +279,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     client = CabinetClient()
                     let limit = saved.profiles.count >= ProfileRules.maxProfiles
                     state.loading = false
+                    state.autoLoggingIn = false
                     state.message = limit
                         ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей. Вход не выполнен."
                         : "Не удалось сохранить профиль. Вход не выполнен."
@@ -285,6 +291,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 loadAll()
             case .passwordChangeRequired(let token, let form):
                 state.loading = false
+                state.autoLoggingIn = false
                 state.sessionLogin = login
                 state.sessionPassword = password
                 state.pendingToken = token
@@ -296,6 +303,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     loseSession(message)
                 } else {
                     state.loading = false
+                    state.autoLoggingIn = false
                     state.message = message
                 }
             }
@@ -1396,6 +1404,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.profileBusy = false
             state.loading = false
             state.token = nil
+            state.autoLoggingIn = false
             state.pendingToken = token
             state.passwordChangeForm = form
             state.sessionLogin = target.login
