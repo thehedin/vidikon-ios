@@ -37,16 +37,25 @@ struct VidikonRoot: View {
         ZStack {
             VidikonPalette.canvas.ignoresSafeArea()
             if !model.state.profilesLoaded {
-                ProgressView("Видикон")
+                SplashView()
             } else if model.state.token == nil && model.state.pendingToken != nil {
                 ForcePasswordView()
+            } else if model.state.token == nil && model.state.autoLoggingIn {
+                // Автовход по сохранённому профилю: стартовый флоу не мелькаем —
+                // брендовый сплэш, пока сессия восстанавливается.
+                SplashView()
             } else if model.state.token == nil {
                 StartFlowView()
             } else if showGreeting {
-                // Под приветствием остаётся экран логина: круг-приветствие
-                // раскрывается из места кнопки «Войти» прямо поверх него.
+                // Под приветствием остаётся фон предыдущего экрана: логин
+                // при ручном входе, брендовый сплэш при автовходе —
+                // круг-приветствие раскрывается прямо поверх него.
                 ZStack {
-                    LoginView()
+                    if model.state.autoLoggingIn {
+                        SplashView()
+                    } else {
+                        LoginView()
+                    }
                     GreetingView(
                         name: greetingName(model.state.activeProfile?.fio),
                         onFinished: { showGreeting = false },

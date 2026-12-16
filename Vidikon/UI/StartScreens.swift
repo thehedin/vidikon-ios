@@ -403,28 +403,32 @@ struct SubmitButton: View {
 
 /** Загрузчик в стиле логотипа: синий треугольник, красный круг, зелёный квадрат по орбите. */
 struct LogoLoader: View {
+    /** Сторона квадратного холста загрузчика. */
+    var size: CGFloat = 28
     @State private var spinning = false
     @State private var breathing = false
 
     var body: some View {
+        let unit = size / 10
+        let orbit = size / 4.2
         ZStack {
             // Треугольник
             TriangleShape()
                 .fill(Color(red: 0.56, green: 0.85, blue: 0.96))
-                .frame(width: 5.6, height: 3.2)
-                .offset(y: -6.7)
+                .frame(width: unit * 2, height: unit * 1.15)
+                .offset(y: -orbit)
             // Красный круг
             Circle()
                 .fill(Color(red: 0.878, green: 0.15, blue: 0.17))
-                .frame(width: 3.1, height: 3.1)
-                .offset(x: 5.8, y: 3.4)
+                .frame(width: unit * 1.12, height: unit * 1.12)
+                .offset(x: orbit * 0.866, y: orbit * 0.5)
             // Зелёный квадрат
-            RoundedRectangle(cornerRadius: 0.5)
+            RoundedRectangle(cornerRadius: unit * 0.18)
                 .fill(Color(red: 0.224, green: 0.71, blue: 0.29))
-                .frame(width: 2.8, height: 2.8)
-                .offset(x: -5.8, y: 3.4)
+                .frame(width: unit, height: unit)
+                .offset(x: -orbit * 0.866, y: orbit * 0.5)
         }
-        .frame(width: 28, height: 28)
+        .frame(width: size, height: size)
         .rotationEffect(.degrees(spinning ? 360 : 0))
         .scaleEffect(breathing ? 1.06 : 0.94)
         .onAppear {
@@ -433,6 +437,22 @@ struct LogoLoader: View {
             }
             withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) {
                 breathing = true
+            }
+        }
+    }
+}
+
+/** Брендовый сплэш-загрузчик: показывается при запуске и на время
+ автовхода, пока стартовый флоу и кабинет не готовы к показу. */
+struct SplashView: View {
+    var body: some View {
+        ZStack {
+            VidikonPalette.canvas.ignoresSafeArea()
+            VStack(spacing: 18) {
+                LogoLoader(size: 56)
+                Text("Видикон")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(VidikonPalette.onSurfaceVariant)
             }
         }
     }
