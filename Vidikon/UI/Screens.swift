@@ -28,10 +28,8 @@ enum VidikonPalette {
 struct VidikonRoot: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
-    // Приветствие после входа: показывается при каждом переходе
-    // «нет сессии → сессия» в этой сессии процесса, включая автовход.
-    @State private var showGreeting = false
-    @State private var greetingSeen = false
+    // Приветствие живёт в модели (greetingActive): флаг ставится синхронно
+    // с токеном, поэтому ни кабинет, ни стартовый экран не мелькают.
 
     var body: some View {
         ZStack {
@@ -46,7 +44,7 @@ struct VidikonRoot: View {
                 SplashView()
             } else if model.state.token == nil {
                 StartFlowView()
-            } else if showGreeting {
+            } else if model.greetingActive {
                 // Под приветствием остаётся фон предыдущего экрана: логин
                 // при ручном входе, брендовый сплэш при автовходе —
                 // круг-приветствие раскрывается прямо поверх него.
@@ -58,7 +56,7 @@ struct VidikonRoot: View {
                     }
                     GreetingView(
                         name: greetingName(model.state.activeProfile?.fio),
-                        onFinished: { showGreeting = false },
+                        onFinished: { model.dismissGreeting() },
                     )
                 }
             } else {
@@ -73,15 +71,6 @@ struct VidikonRoot: View {
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
         .onAppear { model.initialize() }
-        .onChange(of: model.state.token) { token in
-            if token == nil {
-                greetingSeen = false
-                showGreeting = false
-            } else if !greetingSeen {
-                greetingSeen = true
-                showGreeting = true
-            }
-        }
         .task(id: model.pendingNotification?.id) {
             guard let request = model.pendingNotification else { return }
             // Тап по уведомлению: ждём снятия замка, завершения навязанной
