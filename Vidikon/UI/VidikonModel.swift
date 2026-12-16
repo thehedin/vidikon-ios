@@ -184,6 +184,10 @@ private struct SessionBackup {
 final class VidikonModel: ObservableObject, @preconcurrency CustomStringConvertible {
     @Published private(set) var state = CabinetUIState()
     @Published private(set) var security = SecuritySettings()
+    /// Приветствие по имени: ставится синхронно с токеном при переходе
+    /// «нет сессии → сессия», гасится по завершении анимации — иначе
+    /// кабинет успевает отрисоваться кадром раньше приветствия.
+    @Published private(set) var greetingActive = false
     @Published var tab: HomeTab = .balance
     @Published var subScreen: HomeSubScreen?
     /// Тап по уведомлению: потребляется в VidikonRoot (см. task по id).
@@ -1263,6 +1267,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
     }
 
+    func dismissGreeting() {
+        greetingActive = false
+    }
+
     func wipeAll(success: String? = nil) {
         if state.loading && state.wipePending { return }
         let outcome = WipeService().wipe()
@@ -1273,6 +1281,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         backup = nil
         security = PinStore().settings()
         subScreen = nil
+        greetingActive = false
         state = CabinetUIState()
         state.profilesLoaded = true
         state.wipePending = outcome != .completed
@@ -1405,6 +1414,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.loading = false
             state.token = nil
             state.autoLoggingIn = false
+            greetingActive = false
             state.pendingToken = token
             state.passwordChangeForm = form
             state.sessionLogin = target.login
@@ -1420,6 +1430,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) {
         guard case .success(let token, let balance, let accounts) = result else { return }
+        // Приветствие — только при переходе «нет сессии → сессия»;
+        // выставляем синхронно с токеном (см. greetingActive).
+        let hadNoSession = state.token == nil
         state.loading = false
         state.profileBusy = false
         state.token = token
@@ -1438,6 +1451,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // кабинета не пересоздаётся — без этого посты грузились бы
         // только после рестарта приложения.
         startNews()
+        greetingActive = hadNoSession
     }
 
     private func loseSession(_ message: String?) {
@@ -1449,6 +1463,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         client.clearSession()
         client = CabinetClient()
         backup = nil
+        greetingActive = false
         let saved = profiles.state()
         let profilesLoaded = true
         state = CabinetUIState()
