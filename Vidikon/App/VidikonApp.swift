@@ -37,7 +37,7 @@ struct VidikonApp: App {
                     // установке: пока статус notDetermined, диалог показывается
                     // ровно один раз, повторных просьб после отказа нет.
                     if await NotificationPoster.needsPermissionPrompt() {
-                        await NotificationPoster.requestPermissionFromUser()
+                        _ = await NotificationPoster.requestPermissionFromUser()
                     }
                 }
         }

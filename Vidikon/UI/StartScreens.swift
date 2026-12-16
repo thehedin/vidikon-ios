@@ -430,7 +430,7 @@ struct LogoLoader: View {
                 ctx.translateBy(x: 0, y: radius)
 
                 // Красный круг
-                let circleAngle = (120 - 90) * .pi / 180
+                let circleAngle = Double.pi * Double(120 - 90) / 180
                 ctx.translateBy(
                     x: radius * cos(circleAngle),
                     y: radius * sin(circleAngle),
@@ -450,7 +450,7 @@ struct LogoLoader: View {
                 )
 
                 // Зелёный квадрат
-                let squareAngle = (240 - 90) * .pi / 180
+                let squareAngle = Double.pi * Double(240 - 90) / 180
                 ctx.translateBy(
                     x: radius * cos(squareAngle),
                     y: radius * sin(squareAngle),
