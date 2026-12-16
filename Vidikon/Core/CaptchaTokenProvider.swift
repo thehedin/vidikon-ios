@@ -74,9 +74,11 @@ final class CaptchaTokenProvider {
     }
 
     private func ensurePageReady(view: WKWebView) async -> Bool {
-        if pageReady && await isRecaptchaReady(view: view) { return true }
+        if pageReady {
+            if await isRecaptchaReady(view: view) { return true }
+        }
         pageReady = false
-        view.load(Self.pageURL)
+        loadPage(view)
         let deadline = Date().addingTimeInterval(Self.readyTimeout)
         while Date() < deadline {
             if await isRecaptchaReady(view: view) {
@@ -86,6 +88,15 @@ final class CaptchaTokenProvider {
             try? await Task.sleep(nanoseconds: Self.pollInterval)
         }
         return false
+    }
+
+    /**
+     * Загрузка страницы: обычная (не async) функция — иначе Swift в async
+     * контексте выбрал бы новый async-оверлоад load(_:), доступный только
+     * с iOS 27.
+     */
+    private func loadPage(_ view: WKWebView) {
+        view.load(URLRequest(url: Self.pageURL))
     }
 
     private func isRecaptchaReady(view: WKWebView) async -> Bool {

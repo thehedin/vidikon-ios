@@ -841,7 +841,8 @@ struct BuildingPickerSheet: View {
 
 // MARK: - Приветствие после входа
 
-private enum DayPart {
+// Internal: тип используется в публичном GreetingScene.
+enum DayPart {
     case morning, day, evening
 
     static func current() -> DayPart {
