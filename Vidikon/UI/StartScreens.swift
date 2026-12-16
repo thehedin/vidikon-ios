@@ -413,7 +413,7 @@ struct LogoLoader: View {
                 let t = timeline.date.timeIntervalSinceReferenceDate
                 let rotation = (t.truncatingRemainder(dividingBy: 1.4) / 1.4) * 360
                 let breathe = 1 + 0.05 * sin(t * 2 * .pi / 0.9)
-                let radius = size.width / 4.2 * breathe
+                let radius = (size.width / 4.2) * CGFloat(breathe)
 
                 var ctx = context
                 ctx.translateBy(x: size.width / 2, y: size.height / 2)
@@ -430,7 +430,7 @@ struct LogoLoader: View {
                 ctx.translateBy(x: 0, y: radius)
 
                 // Красный круг
-                let circleAngle = Double.pi * Double(120 - 90) / 180
+                let circleAngle = CGFloat.pi * CGFloat(120 - 90) / 180
                 ctx.translateBy(
                     x: radius * cos(circleAngle),
                     y: radius * sin(circleAngle),
@@ -450,7 +450,7 @@ struct LogoLoader: View {
                 )
 
                 // Зелёный квадрат
-                let squareAngle = Double.pi * Double(240 - 90) / 180
+                let squareAngle = CGFloat.pi * CGFloat(240 - 90) / 180
                 ctx.translateBy(
                     x: radius * cos(squareAngle),
                     y: radius * sin(squareAngle),
