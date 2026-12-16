@@ -582,7 +582,7 @@ private func scheduledTable(_ doc: Document) -> Element? {
         $0.textValue().contains("Запланированные блокировки")
     }
     if let heading = headings.first {
-        var sibling = try? heading.nextElementSibling()
+        let sibling = try? heading.nextElementSibling()
         if let table = sibling?.first("table.panel-grid") ?? (sibling?.tag() == "table" ? sibling : nil) {
             if table.ownClassName().contains("panel-grid") || table.tag() == "table" {
                 if table.tag() == "table" && table.ownClassName().contains("panel-grid") {
