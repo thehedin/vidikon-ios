@@ -9,7 +9,7 @@ func pluralDays(_ days: Int) -> String {
 }
 
 func daysUntilNextCharge(now: Date = Date(), calendar input: Calendar = .current) -> Int {
-    var calendar = input
+    let calendar = input
     let parts = calendar.dateComponents([.year, .month, .day], from: now)
     guard let year = parts.year, let month = parts.month, let day = parts.day,
           let start = calendar.date(from: DateComponents(year: year, month: month, day: day)),
@@ -64,7 +64,7 @@ func voluntaryStartDateAllowed(
     calendar input: Calendar = .current
 ) -> Bool {
     guard let selected = voluntaryStartDateMillis(startDate) else { return false }
-    var calendar = input
+    let calendar = input
     let parts = calendar.dateComponents([.year, .month, .day], from: today)
     guard let year = parts.year, let month = parts.month, let day = parts.day else { return false }
     let label = String(format: "%02d.%02d.%04d", day, month, year)

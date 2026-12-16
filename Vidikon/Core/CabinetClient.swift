@@ -38,16 +38,16 @@ final class CabinetClient {
                 return .failure(message: "Не удалось разобрать форму смены пароля")
             }
             let token = UUID().uuidString
-            stateLock.lock()
-            pendingChanges[token] = pending.1
-            stateLock.unlock()
+            stateLock.withLock {
+                            pendingChanges[token] = pending.1
+            }
             return .passwordChangeRequired(pendingToken: token, form: pending.0)
         }
         do {
             let dashboard = try await loadDashboard()
-            stateLock.lock()
-            cachedDashboard = dashboard
-            stateLock.unlock()
+            stateLock.withLock {
+                            cachedDashboard = dashboard
+            }
             return .success(
                 token: UUID().uuidString,
                 balance: dashboard.balance,
@@ -56,16 +56,16 @@ final class CabinetClient {
         } catch is PasswordChangeRequiredError {
             let form = try await passwordChangeForm()
             let token = UUID().uuidString
-            stateLock.lock()
-            pendingChanges[token] = PendingChange(
-                login: login,
-                action: form.action,
-                csrf: form.csrf,
-                r: form.r,
-                submitName: form.submitName,
-                submitValue: form.submitValue
-            )
-            stateLock.unlock()
+            stateLock.withLock {
+                            pendingChanges[token] = PendingChange(
+                                login: login,
+                                action: form.action,
+                                csrf: form.csrf,
+                                r: form.r,
+                                submitName: form.submitName,
+                                submitValue: form.submitValue
+                            )
+            }
             return .passwordChangeRequired(pendingToken: token, form: form)
         } catch is SessionExpiredError {
             return .failure(message: "Неверный логин или пароль")
@@ -78,9 +78,7 @@ final class CabinetClient {
         newPassword: String,
         confirmPassword: String
     ) async throws -> LoginResult {
-        stateLock.lock()
-        let pending = pendingChanges[pendingToken]
-        stateLock.unlock()
+        let pending = stateLock.withLock { pendingChanges[pendingToken] }
         guard let pending else {
             return .failure(message: "Нет активной сессии смены пароля")
         }
@@ -120,9 +118,9 @@ final class CabinetClient {
                 login: pending.login,
                 fallbackCsrf: csrfFrom(response.html) ?? pending.csrf
             )?.1 {
-                stateLock.lock()
-                pendingChanges[pendingToken] = refreshed
-                stateLock.unlock()
+                stateLock.withLock {
+                                    pendingChanges[pendingToken] = refreshed
+                }
             }
             return .failure(
                 message: messageFrom(response.html) ?? errorText(response.html) ?? "Не удалось сменить пароль"
@@ -209,9 +207,9 @@ final class CabinetClient {
             )?.0
             return .failure(message: detail ?? "Не удалось сменить пароль", form: refreshed)
         }
-        stateLock.lock()
-        cachedDashboard = nil
-        stateLock.unlock()
+        stateLock.withLock {
+                    cachedDashboard = nil
+        }
         return try await loginAfterPasswordChange(
             loginName: loginName,
             newPassword: newPassword,
@@ -220,14 +218,12 @@ final class CabinetClient {
     }
 
     func dashboard() async throws -> Dashboard {
-        stateLock.lock()
-        let cached = cachedDashboard
-        stateLock.unlock()
+        let cached = stateLock.withLock { cachedDashboard }
         if let cached { return cached }
         let loaded = try await loadDashboard()
-        stateLock.lock()
-        cachedDashboard = loaded
-        stateLock.unlock()
+        stateLock.withLock {
+                    cachedDashboard = loaded
+        }
         return loaded
     }
 
@@ -305,9 +301,9 @@ final class CabinetClient {
            let scheme = finalURL.scheme?.lowercased(),
            scheme == "http" || scheme == "https",
            finalURL.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
-            stateLock.lock()
-            cachedDashboard = nil
-            stateLock.unlock()
+            stateLock.withLock {
+                            cachedDashboard = nil
+            }
             return page.url
         }
         if let rejection = paymentRejection(page.html) {
@@ -338,9 +334,9 @@ final class CabinetClient {
         if looksLikeLogin(page) { throw SessionExpiredError() }
         try ensureNotPasswordChange(page)
         if promisedPaymentSucceeded(page.html, url: page.url) {
-            stateLock.lock()
-            cachedDashboard = nil
-            stateLock.unlock()
+            stateLock.withLock {
+                            cachedDashboard = nil
+            }
             return promisedPaymentSuccessMessage
         }
         throw CabinetFailure(message: errorText(page.html) ?? "Не удалось провести обещанный платеж")
@@ -548,9 +544,9 @@ final class CabinetClient {
             return .failure(message: error)
         }
         if let success = voluntaryBlockSuccessMessage(page.html) {
-            stateLock.lock()
-            cachedDashboard = nil
-            stateLock.unlock()
+            stateLock.withLock {
+                            cachedDashboard = nil
+            }
             return .success(message: success)
         }
         return .failure(message: "Кабинет не подтвердил блокировку. Проверьте список запланированных блокировок")
@@ -558,11 +554,11 @@ final class CabinetClient {
 
     func clearSession() {
         cookies.removeAll()
-        stateLock.lock()
-        pendingChanges.removeAll()
-        cachedDashboard = nil
-        agreementId = nil
-        stateLock.unlock()
+        stateLock.withLock {
+                    pendingChanges.removeAll()
+                    cachedDashboard = nil
+                    agreementId = nil
+        }
     }
 
     private func loginAfterPasswordChange(
@@ -611,24 +607,22 @@ final class CabinetClient {
 
     private func restorePendingOnFailure(_ result: LoginResult, token: String, pending: PendingChange) {
         if shouldRestorePendingChange(result) {
-            stateLock.lock()
-            pendingChanges[token] = pending
-            stateLock.unlock()
+            stateLock.withLock {
+                            pendingChanges[token] = pending
+            }
         }
     }
 
     private func currentAgreementId() async throws -> String {
-        stateLock.lock()
-        let cached = agreementId
-        stateLock.unlock()
+        let cached = stateLock.withLock { agreementId }
         if let cached { return cached }
         let page = try await fetch("/api.php?r=account/index")
         if looksLikeLogin(page) { throw SessionExpiredError() }
         try ensureNotPasswordChange(page)
         let agrmid = parseAccountMeta(page.html).agrmid
-        stateLock.lock()
-        agreementId = agrmid
-        stateLock.unlock()
+        stateLock.withLock {
+                    agreementId = agrmid
+        }
         guard let agrmid else {
             throw CabinetFailure(message: "Не удалось определить номер договора")
         }
@@ -649,9 +643,9 @@ final class CabinetClient {
     private func buildDashboard(_ indexHTML: String) async throws -> Dashboard {
         let meta = parseAccountMeta(indexHTML)
         if let agrmid = meta.agrmid {
-            stateLock.lock()
-            agreementId = agrmid
-            stateLock.unlock()
+            stateLock.withLock {
+                            agreementId = agrmid
+            }
         }
         let accounts: [ServiceAccount]
         if let url = meta.url, let crf = meta.crf, let agrmid = meta.agrmid {

@@ -178,7 +178,7 @@ private struct SessionBackup {
 }
 
 @MainActor
-final class VidikonModel: ObservableObject, CustomStringConvertible {
+final class VidikonModel: ObservableObject, @preconcurrency CustomStringConvertible {
     @Published private(set) var state = CabinetUIState()
     @Published private(set) var security = SecuritySettings()
     @Published var tab: HomeTab = .balance
@@ -1233,10 +1233,10 @@ final class VidikonModel: ObservableObject, CustomStringConvertible {
             // Состояние и уведомления абонента чистим под общим с фоновым
             // движком локом: иначе параллельный синк успел бы показать
             // уведомление удалённого абонента или записать его состояние заново.
-            VidikonLocks.notifications.lock()
-            notifications.clearProfile(id)
-            NotificationPoster.removeProfile(id)
-            VidikonLocks.notifications.unlock()
+            VidikonLocks.notifications.withLock {
+                notifications.clearProfile(id)
+                NotificationPoster.removeProfile(id)
+            }
             state.savedProfiles = next.profiles
             state.activeProfileId = next.activeId
             if next.profiles.isEmpty {

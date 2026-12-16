@@ -34,7 +34,7 @@ func syncDecision(
     guard notificationsEnabled, preferences.master, hasSubscriber else {
         return SyncDecision(checkNews: false, checkPayments: false, checkBalance: false)
     }
-    var calendar = input
+    let calendar = input
     let parts = calendar.dateComponents([.year, .month, .day], from: now)
     let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
     let millis = Int64(now.timeIntervalSince1970 * 1000)
@@ -487,13 +487,13 @@ final class NotificationEngine {
         Task {
             let shown = await NotificationPoster.showNews(text)
             guard shown else { return }
-            VidikonLocks.notifications.lock()
-            defer { VidikonLocks.notifications.unlock() }
             // Перепроверка под локом: пока баннер рисовался, мог начаться
             // выход или исчезнуть последний абонент — тогда состояние не пишем.
-            guard mayTouchState(profileId: nil) else { return }
-            self.markPostsSeen(posts)
-            self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            VidikonLocks.notifications.withLock {
+                guard mayTouchState(profileId: nil) else { return }
+                self.markPostsSeen(posts)
+                self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
         }
     }
 
@@ -512,10 +512,10 @@ final class NotificationEngine {
         Task {
             let shown = await NotificationPoster.showNews(text)
             guard shown else { return }
-            VidikonLocks.notifications.lock()
-            defer { VidikonLocks.notifications.unlock() }
-            guard mayTouchState(profileId: nil) else { return }
-            self.markPostsSeen(posts)
+            VidikonLocks.notifications.withLock {
+                guard mayTouchState(profileId: nil) else { return }
+                self.markPostsSeen(posts)
+            }
         }
     }
 
@@ -581,20 +581,20 @@ final class NotificationEngine {
                 )
             }
             let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
-            VidikonLocks.notifications.lock()
-            defer { VidikonLocks.notifications.unlock() }
-            // Перепроверка уже под локом: пока шли запросы, профиль могли
-            // удалить или начать полный выход.
-            if mayTouchState(profileId: id) {
-                // Метка времени — при успешно полученных данных, независимо
-                // от того, удалось ли показать баннер (иначе кабинет
-                // перезаходился бы при каждом BG-запуске).
-                // Маркер добавляется только если уведомление реально показано.
-                scoped.notifiedInsufficient = shown
-                    ? decision.notified
-                    : decision.notified.subtracting([marker])
-                scoped.balanceNotifiedCycle = decision.cycle
-                scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            VidikonLocks.notifications.withLock {
+                // Перепроверка уже под локом: пока шли запросы, профиль могли
+                // удалить или начать полный выход.
+                if mayTouchState(profileId: id) {
+                    // Метка времени — при успешно полученных данных, независимо
+                    // от того, удалось ли показать баннер (иначе кабинет
+                    // перезаходился бы при каждом BG-запуске).
+                    // Маркер добавляется только если уведомление реально показано.
+                    scoped.notifiedInsufficient = shown
+                        ? decision.notified
+                        : decision.notified.subtracting([marker])
+                    scoped.balanceNotifiedCycle = decision.cycle
+                    scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+                }
             }
         }
         if runPayments, let paymentItems {
@@ -611,15 +611,15 @@ final class NotificationEngine {
                     text: text
                 )
             }
-            VidikonLocks.notifications.lock()
-            defer { VidikonLocks.notifications.unlock() }
-            guard mayTouchState(profileId: id) else { return }
-            // Уведомление не показано — платежи не помечаем увиденными
-            // и метку времени не ставим: попытка повторится в следующем запуске.
-            if !shown { return }
-            scoped.seenPaymentKeys = plan.observation.seen
-            scoped.paymentBaselineReady = plan.observation.baselineReady
-            scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            VidikonLocks.notifications.withLock {
+                guard mayTouchState(profileId: id) else { return }
+                // Уведомление не показано — платежи не помечаем увиденными
+                // и метку времени не ставим: попытка повторится в следующем запуске.
+                guard shown else { return }
+                scoped.seenPaymentKeys = plan.observation.seen
+                scoped.paymentBaselineReady = plan.observation.baselineReady
+                scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
         }
     }
 
