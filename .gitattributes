@@ -1,0 +1,4 @@
+# Тестовые HTML-фикстуры — сохранённые страницы кабинета (данные, а не код).
+# GitHub Linguist: не учитывать их в статистике языков репозитория.
+VidikonTests/Fixtures/** linguist-vendored=true
+VidikonTests/Fixtures/** linguist-detectable=false
