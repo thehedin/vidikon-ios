@@ -401,73 +401,52 @@ struct SubmitButton: View {
     }
 }
 
-/** Загрузчик в стиле логотипа: синий треугольник, красный круг, зелёный квадрат. */
+/** Загрузчик в стиле логотипа: синий треугольник, красный круг, зелёный квадрат по орбите. */
 struct LogoLoader: View {
-    @State private var angle: Double = 0
-    @State private var pulse: CGFloat = 1
+    @State private var spinning = false
+    @State private var breathing = false
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { context, size in
-                let unit = size.width / 10
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let rotation = (t.truncatingRemainder(dividingBy: 1.4) / 1.4) * 360
-                let breathe = 1 + 0.05 * sin(t * 2 * .pi / 0.9)
-                let radius = (size.width / 4.2) * CGFloat(breathe)
-
-                var ctx = context
-                ctx.translateBy(x: size.width / 2, y: size.height / 2)
-                ctx.rotate(by: Angle(degrees: rotation))
-
-                // Треугольник
-                var triangle = Path()
-                triangle.move(to: CGPoint(x: 0, y: -unit * 0.58))
-                triangle.addLine(to: CGPoint(x: unit, y: unit * 0.58))
-                triangle.addLine(to: CGPoint(x: -unit, y: unit * 0.58))
-                triangle.closeSubpath()
-                ctx.translateBy(x: 0, y: -radius)
-                ctx.fill(triangle, with: .color(Color(red: 0.56, green: 0.85, blue: 0.96)))
-                ctx.translateBy(x: 0, y: radius)
-
-                // Красный круг
-                let circleAngle = CGFloat.pi * CGFloat(120 - 90) / 180
-                ctx.translateBy(
-                    x: radius * cos(circleAngle),
-                    y: radius * sin(circleAngle),
-                )
-                ctx.fill(
-                    Path(ellipseIn: CGRect(
-                        x: -unit * 0.56,
-                        y: -unit * 0.56,
-                        width: unit * 1.12,
-                        height: unit * 1.12,
-                    )),
-                    with: .color(Color(red: 0.878, green: 0.15, blue: 0.17)),
-                )
-                ctx.translateBy(
-                    x: -radius * cos(circleAngle),
-                    y: -radius * sin(circleAngle),
-                )
-
-                // Зелёный квадрат
-                let squareAngle = CGFloat.pi * CGFloat(240 - 90) / 180
-                ctx.translateBy(
-                    x: radius * cos(squareAngle),
-                    y: radius * sin(squareAngle),
-                )
-                let square = unit
-                ctx.fill(
-                    Path(roundedRect: CGRect(
-                        x: -square / 2,
-                        y: -square / 2,
-                        width: square,
-                        height: square,
-                        cornerRadius: square * 0.18,
-                    )),
-                    with: .color(Color(red: 0.224, green: 0.71, blue: 0.29)),
-                )
+        ZStack {
+            // Треугольник
+            TriangleShape()
+                .fill(Color(red: 0.56, green: 0.85, blue: 0.96))
+                .frame(width: 5.6, height: 3.2)
+                .offset(y: -6.7)
+            // Красный круг
+            Circle()
+                .fill(Color(red: 0.878, green: 0.15, blue: 0.17))
+                .frame(width: 3.1, height: 3.1)
+                .offset(x: 5.8, y: 3.4)
+            // Зелёный квадрат
+            RoundedRectangle(cornerRadius: 0.5)
+                .fill(Color(red: 0.224, green: 0.71, blue: 0.29))
+                .frame(width: 2.8, height: 2.8)
+                .offset(x: -5.8, y: 3.4)
+        }
+        .frame(width: 28, height: 28)
+        .rotationEffect(.degrees(spinning ? 360 : 0))
+        .scaleEffect(breathing ? 1.06 : 0.94)
+        .onAppear {
+            withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
+                spinning = true
+            }
+            withAnimation(.easeInOut(duration: 0.5).repeatForever(autoreverses: true)) {
+                breathing = true
             }
         }
+    }
+}
+
+/** Равнобедренный треугольник — элемент логотипа Видикон. */
+private struct TriangleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 
