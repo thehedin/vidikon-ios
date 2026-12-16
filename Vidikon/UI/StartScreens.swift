@@ -200,7 +200,7 @@ struct WelcomeView: View {
                     )
                     ActionCard(
                         icon: "mappin.and.ellipse",
-                        title: "Проверка\nвозможности подключения",
+                        title: "Проверка адреса",
                         hint: "Введите свой адрес, и мы проверим, можно ли к вам подключить услуги Видикон",
                         action: onConnectionCheck,
                     )
@@ -544,7 +544,7 @@ struct ConnectionCheckView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            StartHeader(title: "Проверка возможности подключения", onBack: {
+            StartHeader(title: "Проверка адреса", onBack: {
                 model.closeConnectScreens()
                 onBack()
             })
