@@ -677,7 +677,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         // Платёж показан в приложении — помечаем его увиденным,
                         // чтобы общее уведомление «новый платёж» не повторилось.
                         let known = payments.compactMap { paymentKey($0) }
-                        store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                        store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
                         store.pendingPaymentSum = nil
                         store.pendingPaymentStartedAt = 0
                     }
@@ -739,7 +739,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         if let match {
                             credited = match
                             let known = payments.compactMap { paymentKey($0) }
-                            store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                            store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
                             store.pendingPaymentSum = nil
                             store.pendingPaymentStartedAt = 0
                         }
@@ -807,7 +807,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     if let match {
                         credited = match
                         let known = payments.compactMap { paymentKey($0) }
-                        store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                        store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
                         store.pendingPaymentSum = nil
                         store.pendingPaymentStartedAt = 0
                     }

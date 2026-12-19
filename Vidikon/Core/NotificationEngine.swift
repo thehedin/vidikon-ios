@@ -113,7 +113,7 @@ func matchPendingPayment(
             paymentKey(payment).map { ($0, payment) }
         }
         .filter { key, payment in
-            key !in seenKeys &&
+            !seenKeys.contains(key) &&
                 (paymentDayNumber(payment) == 0 || paymentDayNumber(payment) >= attemptDay)
         }
         .min { left, right in
