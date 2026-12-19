@@ -51,7 +51,7 @@ struct PaymentGatewayScreen: View {
                     progressed = true
                     onClose(progressed)
                 },
-                onLoadingChanged: { loading = $0 }
+                loading: $loading
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Button {
@@ -148,19 +148,19 @@ private struct PaymentWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            loading = true
+            parent.loading = true
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            loading = false
+            parent.loading = false
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            loading = false
+            parent.loading = false
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            loading = false
+            parent.loading = false
         }
 
         // MARK: Диалоги JavaScript (WKWebView без делегата их молча глотает)
