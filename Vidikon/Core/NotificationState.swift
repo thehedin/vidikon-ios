@@ -26,6 +26,8 @@ enum NotificationKeys {
     static let balanceNotifiedCycle = "balance_notified_cycle"
     static let scheduleVersion = "schedule_version"
     static let lastNewsCheck = "last_news_check_at"
+    static let pendingPaymentSum = "pending_payment_sum"
+    static let pendingPaymentStartedAt = "pending_payment_started_at"
     static let prefMaster = "pref_master"
     static let prefNews = "pref_news"
     static let prefBalance = "pref_balance"
@@ -165,6 +167,22 @@ final class NotificationStateStore {
             if let newValue { defaults.set(newValue, forKey: NotificationKeys.scheduleVersion) }
             else { defaults.removeObject(forKey: NotificationKeys.scheduleVersion) }
         }
+    }
+
+    /** Заявка на оплату, ожидающая зачисления: сумма строки формы и время
+     *  отправки на шлюз. Живёт до зачисления, до истечения срока или до
+     *  очистки при выходе. */
+    var pendingPaymentSum: String? {
+        get { defaults.string(forKey: scoped(NotificationKeys.pendingPaymentSum)) }
+        set {
+            let key = scoped(NotificationKeys.pendingPaymentSum)
+            if let newValue { defaults.set(newValue, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+    }
+
+    var pendingPaymentStartedAt: Int64 {
+        get { Int64(defaults.double(forKey: scoped(NotificationKeys.pendingPaymentStartedAt))) }
+        set { defaults.set(Double(newValue), forKey: scoped(NotificationKeys.pendingPaymentStartedAt)) }
     }
 
     func clear() -> Bool {

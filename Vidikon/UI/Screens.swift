@@ -62,6 +62,25 @@ struct VidikonRoot: View {
             } else {
                 HomeView()
             }
+            // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
+            // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
+            // возвращает на вкладку «Баланс» и показывает итог — но только
+            // если пользователь дошёл дальше страницы ввода карты.
+            if let gatewayUrl = model.state.paymentGatewayUrl {
+                PaymentGatewayScreen(
+                    url: gatewayUrl,
+                    onClose: { progressed in
+                        model.paymentWindowClosed(progressed: progressed)
+                        model.applyNotificationTab(.balance)
+                    }
+                )
+            }
+            // Итог оплаты: крупный статус и свежий баланс при зачислении.
+            if let result = model.state.paymentResult {
+                PaymentResultScreen(result: result) {
+                    model.dismissPaymentResult()
+                }
+            }
             if model.security.corrupted {
                 CorruptedProtectionView()
             } else if lock.isLocked {

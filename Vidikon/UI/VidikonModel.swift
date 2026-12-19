@@ -75,6 +75,15 @@ struct NotificationOpenRequest: Equatable {
     var id: Int
 }
 
+/** Итог оплаты из нативного окна: показывается крупным экраном результата. */
+struct PaymentResult: Equatable {
+    /** Платёж найден в истории кабинета — зачислен. */
+    var credited: Bool
+    var amount: String?
+    /** Свежий баланс — только при зачислении. */
+    var balance: String?
+}
+
 struct CabinetUIState {
     var loading = false
     var message: String?
@@ -92,6 +101,10 @@ struct CabinetUIState {
     var periodTo = CabinetUIState.defaultPeriod().1
     var paymentForm: PaymentFormInfo?
     var paymentSuggestedSum: String?
+    /** Нативное окно оплаты открыто: шлюз показывается внутри приложения. */
+    var paymentGatewayUrl: String?
+    /** Итог оплаты: крупный экран результата поверх вкладки «Баланс». */
+    var paymentResult: PaymentResult?
     var promisedInfo: PromisedPaymentInfo?
     var paymentBusy = false
     var paymentMessage: String?
@@ -210,6 +223,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
     private var initialized = false
+    /** Опрос зачисления, пока открыт экран результата оплаты. */
+    private var resultPollJob: Task<Void, Never>?
+    /** Экран результата уже закрывали в этом процессе: не показывать снова. */
+    private var resultDismissed = false
 
     var description: String {
         "VidikonModel(login=\(state.sessionLogin ?? ""), password=<hidden>)"
@@ -547,25 +564,24 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentMessage = nil
         state.paymentMessageSuccess = false
         state.paymentSuggestedSum = nil
+        state.paymentGatewayUrl = nil
     }
 
-    func submitPayment(sum: String, email: String, onGateway: @escaping (String) -> Void) {
+    func submitPayment(sum: String, email: String) {
         if state.paymentBusy { return }
         state.paymentBusy = true
         state.paymentMessage = nil
         state.paymentMessageSuccess = false
         let generation = nextOp()
-        let screen = subScreen
         Task {
             do {
                 let url = try await read { try await $0.submitPayment(sum: sum, email: email) }
                 guard self.opEpoch == generation else { return }
+                // Шлюз принят заявку: фиксируем её до зачисления и открываем
+                // нативное окно оплаты вместо системного браузера.
+                rememberPendingPayment(sum)
                 state.paymentBusy = false
-                onGateway(url)
-                if self.subScreen == screen {
-                    self.subScreen = nil
-                    self.closePayment()
-                }
+                state.paymentGatewayUrl = url
             } catch is SessionExpiredError {
                 guard self.opEpoch == generation else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -575,6 +591,245 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opEpoch == generation else { return }
                 state.paymentBusy = false
                 state.paymentMessage = (error as? CabinetFailure)?.message ?? "Не удалось начать оплату"
+            }
+        }
+    }
+
+    /** Заявка ждёт зачисления: сумма и время отправки хранятся в состоянии абонента. */
+    private func rememberPendingPayment(_ sum: String) {
+        let profileId = state.activeProfileId ?? legacyProfileId
+        let store = NotificationStateStore(profileId: profileId)
+        store.pendingPaymentSum = sum.trimmingCharacters(in: .whitespaces)
+        store.pendingPaymentStartedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        // Новая заявка — экран результата снова можно показывать.
+        resultDismissed = false
+    }
+
+    /**
+     * Окно оплаты закрыто (кнопкой, системной навигацией или возвратом шлюза
+     * на домен кабинета): сразу проверяем историю — зачисление могло пройти
+     * уже сейчас.
+     *
+     * [progressed] — пользователь уходил со стартовой страницы шлюза (жал
+     * «Оплатить», попадал на 3-D Secure). Если нет — оплаты, скорее всего,
+     * не было: экран результата не показываем, заявку оставляем тихо (её
+     * закроет тихая проверка при возвращении в приложение или срок жизни).
+     */
+    func paymentWindowClosed(progressed: Bool) {
+        state.paymentGatewayUrl = nil
+        guard progressed else { return }
+        checkPendingCredit()
+    }
+
+    /** Итоговый экран закрыт — возвращаемся на вкладку «Баланс». */
+    func dismissPaymentResult() {
+        resultDismissed = true
+        resultPollJob?.cancel()
+        resultPollJob = nil
+        state.paymentResult = nil
+        // Окно закрыто — фоновую проверку останавливаем: зачисление дойдёт
+        // до пользователя тихой проверкой при возвращении в приложение.
+    }
+
+    /** Приложение вернулось на передний план: заявка могла ждать зачисления,
+     *  пока процесс был закрыт, — проверяем сразу и обновляем баланс. */
+    func onAppResumed() {
+        // Окно оплаты открыто: проверку выполнит его закрытие.
+        if state.paymentGatewayUrl != nil { return }
+        // Экран результата уже опрашивает зачисление сам.
+        if resultPollJob != nil { return }
+        if resultDismissed {
+            // Экран закрывали сами: тихая проверка без показа результата.
+            quietCreditCheck()
+            return
+        }
+        checkPendingCredit()
+    }
+
+    /**
+     * Проверка заявки на зачисление. При зачислении сразу тянет свежий
+     * дашборд — вкладка «Баланс» не должна показывать старое до перезапуска.
+     */
+    private func checkPendingCredit() {
+        // Без активной сессии проверять нечем: холодный старт сначала логинится.
+        guard state.token != nil else { return }
+        let profileId = state.activeProfileId ?? legacyProfileId
+        let store = NotificationStateStore(profileId: profileId)
+        let startedAt = store.pendingPaymentStartedAt
+        guard startedAt != 0 else { return }
+        let attemptSum = store.pendingPaymentSum
+        resultPollJob?.cancel()
+        resultPollJob = nil
+        let generation = nextOp()
+        Task {
+            var credited: Payment? = nil
+            var balanceText: String? = nil
+            do {
+                let payments = try await read { try await $0.paymentHistory() }
+                VidikonLocks.notifications.withLock {
+                    let match = matchPendingPayment(
+                        payments: payments,
+                        seenKeys: store.seenPaymentKeys,
+                        startedAt: startedAt
+                    )
+                    if let match {
+                        credited = match
+                        // Платёж показан в приложении — помечаем его увиденным,
+                        // чтобы общее уведомление «новый платёж» не повторилось.
+                        let known = payments.compactMap { paymentKey($0) }
+                        store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                        store.pendingPaymentSum = nil
+                        store.pendingPaymentStartedAt = 0
+                    }
+                }
+                if let credited {
+                    let dashboard = try await read { try await $0.dashboard() }
+                    balanceText = [dashboard.balance.balance, dashboard.balance.currency]
+                        .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+                    // Баланс в состоянии тоже обновляем: вкладка «Баланс»
+                    // под результатом должна показывать свежую сумму.
+                    state.balance = dashboard.balance
+                    state.accounts = dashboard.accounts
+                }
+            } catch is SessionExpiredError {
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                // Проверка не удалась — заявка осталась, опрос догонит её сам.
+            }
+            guard self.opEpoch == generation else { return }
+            let trimmed = credited?.amount?.trimmingCharacters(in: .whitespaces) ?? ""
+            state.paymentResult = PaymentResult(
+                credited: credited != nil,
+                amount: trimmed.isEmpty ? attemptSum : trimmed,
+                balance: balanceText
+            )
+            if credited == nil {
+                // Пока экран результата открыт — проверяем каждые 10 секунд.
+                startCreditPolling(startedAt: startedAt, profileId: profileId)
+            }
+        }
+    }
+
+    /**
+     * Опрос зачисления, пока открыт экран результата: платёж появился —
+     * экран живо превращается в «Выполнен» с обновлённым балансом.
+     * Экран закрыли — проверку останавливаем.
+     */
+    private func startCreditPolling(startedAt: Int64, profileId: String) {
+        resultPollJob?.cancel()
+        let store = NotificationStateStore(profileId: profileId)
+        let profile = state.activeProfile
+        resultPollJob = Task {
+            // Опрашиваем, пока открыто окно: закрытие экрана отменяет задачу.
+            while !Task.isCancelled, state.paymentResult != nil {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if Task.isCancelled || state.paymentResult == nil { break }
+                do {
+                    let payments = try await read { try await $0.paymentHistory() }
+                    var credited: Payment? = nil
+                    VidikonLocks.notifications.withLock {
+                        let match = matchPendingPayment(
+                            payments: payments,
+                            seenKeys: store.seenPaymentKeys,
+                            startedAt: startedAt
+                        )
+                        if let match {
+                            credited = match
+                            let known = payments.compactMap { paymentKey($0) }
+                            store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                            store.pendingPaymentSum = nil
+                            store.pendingPaymentStartedAt = 0
+                        }
+                    }
+                    if let credited {
+                        let dashboard = try await read { try await $0.dashboard() }
+                        let balanceText = [dashboard.balance.balance, dashboard.balance.currency]
+                            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+                        state.balance = dashboard.balance
+                        state.accounts = dashboard.accounts
+                        state.paymentResult = PaymentResult(
+                            credited: true,
+                            amount: credited.amount?.trimmingCharacters(in: .whitespaces) ?? "",
+                            balance: balanceText
+                        )
+                        _ = await NotificationPoster.showPaymentCredited(
+                            profileId: profileId,
+                            contract: profile?.contract,
+                            address: profile?.address,
+                            amount: parseMoney(credited.amount) ?? 0
+                        )
+                        break
+                    }
+                } catch is SessionExpiredError {
+                    loseSession("Сессия истекла. Войдите в кабинет снова.")
+                    break
+                } catch is CancellationError {
+                    break
+                } catch {
+                    // Одиночный сбой сети — следующий тик повторит.
+                }
+            }
+            resultPollJob = nil
+        }
+    }
+
+    /**
+     * Тихая проверка после закрытого экрана результата: при зачислении
+     * обновляем баланс и показываем уведомление, экран не открываем заново.
+     */
+    private func quietCreditCheck() {
+        let profileId = state.activeProfileId ?? legacyProfileId
+        let store = NotificationStateStore(profileId: profileId)
+        let startedAt = store.pendingPaymentStartedAt
+        guard startedAt != 0, state.token != nil else { return }
+        Task {
+            do {
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                if now - startedAt >= paymentPendingTtlMs {
+                    // Срок истёк: шлюз, скорее всего, покинули без оплаты.
+                    VidikonLocks.notifications.withLock {
+                        store.pendingPaymentSum = nil
+                        store.pendingPaymentStartedAt = 0
+                    }
+                    return
+                }
+                let payments = try await read { try await $0.paymentHistory() }
+                var credited: Payment? = nil
+                VidikonLocks.notifications.withLock {
+                    let match = matchPendingPayment(
+                        payments: payments,
+                        seenKeys: store.seenPaymentKeys,
+                        startedAt: startedAt
+                    )
+                    if let match {
+                        credited = match
+                        let known = payments.compactMap { paymentKey($0) }
+                        store.seenPaymentKeys = Set((known + store.seenPaymentKeys).prefix(500))
+                        store.pendingPaymentSum = nil
+                        store.pendingPaymentStartedAt = 0
+                    }
+                }
+                if let credited {
+                    let dashboard = try await read { try await $0.dashboard() }
+                    state.balance = dashboard.balance
+                    state.accounts = dashboard.accounts
+                    let profile = state.activeProfile
+                    _ = await NotificationPoster.showPaymentCredited(
+                        profileId: profileId,
+                        contract: profile?.contract,
+                        address: profile?.address,
+                        amount: parseMoney(credited.amount) ?? 0
+                    )
+                }
+            } catch is SessionExpiredError {
+                // Тихая проверка не должна ронять сессию: проверка повторится.
+            } catch is CancellationError {
+                // Отмена не критична.
+            } catch {
+                // Одиночный сбой — не критично.
             }
         }
     }
@@ -1617,3 +1872,9 @@ private extension ProfileState {
         return profile.id == activeId ? profile : nil
     }
 }
+
+/** Интервал опроса зачисления, пока открыт экран результата оплаты. */
+private let paymentPollIntervalMs: UInt64 = 10_000_000_000
+
+/** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
+private let paymentPendingTtlMs: Int64 = 72 * 60 * 60 * 1000

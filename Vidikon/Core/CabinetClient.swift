@@ -245,6 +245,21 @@ final class CabinetClient {
         return PaymentsResponse(items: items, promised: promisedItems)
     }
 
+    /**
+     * Только история платежей — лёгкий запрос для частых проверок зачисления:
+     * полный payments() тянет ещё и историю обещанных платежей.
+     */
+    func paymentHistory() async throws -> [Payment] {
+        let history = try await fetch("/api.php?r=payment/history")
+        if looksLikeLogin(history) { throw SessionExpiredError() }
+        try ensureNotPasswordChange(history)
+        let items = parsePayments(history.html)
+        if items.isEmpty, let message = errorText(history.html) {
+            throw CabinetFailure(message: message)
+        }
+        return items
+    }
+
     func paymentForm() async throws -> PaymentFormInfo {
         let page = try await fetch("/api.php?r=payment/pay")
         if looksLikeLogin(page) { throw SessionExpiredError() }
