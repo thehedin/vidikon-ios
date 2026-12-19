@@ -7,6 +7,7 @@ struct VidikonApp: App {
     private let engine: NotificationEngine
     private let model: VidikonModel
     private let router: NotificationRouter
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         if WipeState.isPending() {
@@ -38,6 +39,14 @@ struct VidikonApp: App {
                     // ровно один раз, повторных просьб после отказа нет.
                     if await NotificationPoster.needsPermissionPrompt() {
                         _ = await NotificationPoster.requestPermissionFromUser()
+                    }
+                }
+                .onChange(of: scenePhase) { phase in
+                    // Возвращение приложения на передний план: заявка на
+                    // оплату могла дождаться зачисления, пока процесс был
+                    // закрыт, — тихо проверяем и обновляем баланс.
+                    if phase == .active {
+                        model.onAppResumed()
                     }
                 }
         }

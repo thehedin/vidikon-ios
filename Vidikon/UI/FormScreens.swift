@@ -39,7 +39,9 @@ struct PaymentFormView: View {
                         Text(message).foregroundStyle(model.state.paymentMessageSuccess ? VidikonPalette.primary : VidikonPalette.error)
                     }
                     Button {
-                        model.submitPayment(sum: sum, email: emailTrimmed) { url in model.openExternal(url) }
+                        // Шлюз открывается в нативном окне поверх экрана:
+                        // пользователь не покидает приложение.
+                        model.submitPayment(sum: sum, email: emailTrimmed)
                     } label: {
                         Text(model.state.paymentBusy ? "Отправка…" : "Оплатить")
                             .frame(maxWidth: .infinity, minHeight: 44)

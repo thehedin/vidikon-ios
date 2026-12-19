@@ -84,6 +84,45 @@ func paymentKey(_ payment: Payment) -> String? {
     return [payment.date ?? "", payment.amount ?? "", payment.status ?? ""].joined(separator: "|")
 }
 
+/**
+ * День платежа одним числом (ггггммдд): история кабинета хранит даты без
+ * времени, поэтому «зачисление после отправки на шлюз» проверяется по дням.
+ * 0 — дату прочитать не удалось: такую запись считаем совпадающей.
+ */
+func paymentDayNumber(_ payment: Payment?) -> Int {
+    guard let date = parseCabinetDate(payment?.date) else { return 0 }
+    return date.year * 10_000 + date.month * 100 + date.day
+}
+
+/**
+ * Находит в истории платёж, закрывающий заявку: первую запись, которой ещё
+ * не было в увиденных и появившуюся не раньше отправки на шлюз. Сумма может
+ * отличаться — на странице шлюза её можно изменить, поэтому сопоставляем
+ * «самая старая новая запись ↔ самая старая заявка».
+ */
+func matchPendingPayment(
+    payments: [Payment],
+    seenKeys: Set<String>,
+    startedAt: Int64
+) -> Payment? {
+    let attemptDate = Date(timeIntervalSince1970: Double(startedAt) / 1000)
+    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: attemptDate)
+    let attemptDay = (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
+    return payments
+        .compactMap { payment -> (String, Payment)? in
+            paymentKey(payment).map { ($0, payment) }
+        }
+        .filter { key, payment in
+            key !in seenKeys &&
+                (paymentDayNumber(payment) == 0 || paymentDayNumber(payment) >= attemptDay)
+        }
+        .min { left, right in
+            let leftDay = paymentDayNumber(left.1)
+            let rightDay = paymentDayNumber(right.1)
+            return (leftDay == 0 ? Int.max : leftDay) < (rightDay == 0 ? Int.max : rightDay)
+        }?.1
+}
+
 struct PaymentObservation: Equatable {
     var seen: Set<String> = []
     var baselineReady: Bool = false
@@ -267,6 +306,26 @@ enum NotificationPoster {
             title: "Новый платёж",
             body: body,
             publicText: "Поступил новый платёж",
+            tab: tabPayments,
+            profileId: profileId
+        )
+    }
+
+    /**
+     * Подтверждение зачисления оплаты, отправленной из приложения:
+     * это ответ на действие самого пользователя, поэтому не зависит
+     * от переключателя «Новые платежи».
+     */
+    static func showPaymentCredited(profileId: String, contract: String?, address: String?, amount: Double) async -> Bool {
+        let body = [
+            "Платёж на сумму \(formatRubles(amount)) зачислен на баланс",
+            profileLine(contract, address),
+        ].compactMap { $0 }.joined(separator: "\n")
+        return await show(
+            id: "vidikon.payment.\(profileId)",
+            title: "Платёж зачислен",
+            body: body,
+            publicText: "Платёж зачислен на баланс",
             tab: tabPayments,
             profileId: profileId
         )
