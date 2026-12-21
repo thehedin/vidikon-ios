@@ -104,10 +104,27 @@ struct VidikonRoot: View {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             guard !Task.isCancelled else { return }
+            // Сессии может не быть (умерла или истекла при возвращении в приложение):
+            // тихо входим по сохранённому профилю и ждём токен до применения вкладки.
+            if model.state.token == nil {
+                model.loginForNotification()
+                while !Task.isCancelled {
+                    if model.state.token != nil { break }
+                    // Навязанная смена пароля ещё не закончена — deep-link жив.
+                    if model.state.pendingToken != nil {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        continue
+                    }
+                    let settled = !model.state.loading && !model.state.autoLoggingIn
+                    if settled { break }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
+            }
+            guard !Task.isCancelled else { return }
             if let profileId = request.profileId {
                 // Неизвестный профиль — запрос просто игнорируется.
                 if model.state.savedProfiles.contains(where: { $0.id == profileId }) {
-                    model.switchProfile(id: profileId)
+                    model.switchProfile(id: profileId, silent: true)
                 }
             }
             model.applyNotificationTab(request.tab)

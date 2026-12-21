@@ -237,4 +237,67 @@ final class NotificationTests: XCTestCase {
         XCTAssertNil(tooEarly.shortfall)
         XCTAssertNil(tooEarly.cycle)
     }
+
+    func testNotificationTapStartsSilentLoginWithoutSession() {
+        XCTAssertTrue(NotificationLoginPolicy.shouldStart(
+            token: nil,
+            alreadyAttempted: false,
+            pendingToken: nil,
+            loading: false,
+            profileBusy: false,
+            profilesLoaded: true,
+            hasActiveProfile: true
+        ))
+    }
+
+    func testNotificationTapDoesNotRetryFailedSilentLogin() {
+        XCTAssertFalse(NotificationLoginPolicy.shouldStart(
+            token: nil,
+            alreadyAttempted: true,
+            pendingToken: nil,
+            loading: false,
+            profileBusy: false,
+            profilesLoaded: true,
+            hasActiveProfile: true
+        ))
+    }
+
+    func testNotificationTapWaitsForSessionAndOperations() {
+        XCTAssertFalse(NotificationLoginPolicy.shouldStart(
+            token: "token",
+            alreadyAttempted: false,
+            pendingToken: nil,
+            loading: false,
+            profileBusy: false,
+            profilesLoaded: true,
+            hasActiveProfile: true
+        ))
+        XCTAssertFalse(NotificationLoginPolicy.shouldStart(
+            token: nil,
+            alreadyAttempted: false,
+            pendingToken: "pending",
+            loading: false,
+            profileBusy: false,
+            profilesLoaded: true,
+            hasActiveProfile: true
+        ))
+        XCTAssertFalse(NotificationLoginPolicy.shouldStart(
+            token: nil,
+            alreadyAttempted: false,
+            pendingToken: nil,
+            loading: true,
+            profileBusy: false,
+            profilesLoaded: true,
+            hasActiveProfile: true
+        ))
+        XCTAssertFalse(NotificationLoginPolicy.shouldStart(
+            token: nil,
+            alreadyAttempted: false,
+            pendingToken: nil,
+            loading: false,
+            profileBusy: false,
+            profilesLoaded: false,
+            hasActiveProfile: true
+        ))
+    }
 }
