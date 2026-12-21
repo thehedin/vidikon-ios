@@ -238,6 +238,13 @@ final class NotificationTests: XCTestCase {
         XCTAssertNil(tooEarly.cycle)
     }
 
+    func testStartupRetriesOnlyTransientLoginFailures() {
+        XCTAssertTrue(LoginFailurePolicy.isDefinitive("Неверный логин или пароль"))
+        XCTAssertTrue(LoginFailurePolicy.isDefinitive("Кабинет запросил капчу — откройте сайт в браузере"))
+        XCTAssertFalse(LoginFailurePolicy.isDefinitive("Не удалось получить CSRF-токен кабинета"))
+        XCTAssertFalse(LoginFailurePolicy.isDefinitive("timeout"))
+    }
+
     func testNotificationTapStartsSilentLoginWithoutSession() {
         XCTAssertTrue(NotificationLoginPolicy.shouldStart(
             token: nil,

@@ -193,6 +193,16 @@ private struct SessionBackup {
     var state: CabinetUIState
 }
 
+/// Отказ входа, который повтор не исправит: неверные данные, капча, лимит профилей.
+enum LoginFailurePolicy {
+    static func isDefinitive(_ message: String) -> Bool {
+        let text = message.lowercased()
+        return text.contains("неверный логин") ||
+            text.contains("капч") ||
+            text.contains("профилей")
+    }
+}
+
 /// Можно ли тихо войти по сохранённому профилю для тапа по уведомлению.
 enum NotificationLoginPolicy {
     static func shouldStart(
@@ -286,9 +296,53 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                state.pendingToken == nil,
                !state.loading,
                !state.profileBusy {
-                login(active.login, password: active.password, auto: true)
+                // Холодный старт по тапу из уведомления тоже тихий: пользователь
+                // ждёт вкладку, а не экран входа с ошибкой.
+                login(
+                    active.login,
+                    password: active.password,
+                    auto: true,
+                    silent: notificationOpenPending,
+                )
             }
         }
+    }
+
+    /// Число попыток и пауза для автовхода после долгого простоя: разовый
+    /// сетевой сбой не должен выбрасывать пользователя на экран входа.
+    private static let autoLoginAttempts = 2
+    private static let autoLoginRetryDelayMs: UInt64 = 1_200
+
+    /// Автовход: повторяем только transient-ошибки, не показывая логин-флоу.
+    private func loginWithRetry(login: String, password: String, retry: Bool) async throws -> LoginResult {
+        guard retry else { return try await client.login(login: login, password: password) }
+        var lastFailure: LoginResult?
+        for attempt in 0..<Self.autoLoginAttempts {
+            do {
+                let result = try await client.login(login: login, password: password)
+                switch result {
+                case .success, .passwordChangeRequired:
+                    return result
+                case .failure(let message, _):
+                    if LoginFailurePolicy.isDefinitive(message) { return result }
+                    lastFailure = result
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastFailure = .failure(
+                    message: (error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету",
+                    passwordChanged: false,
+                )
+            }
+            if attempt < Self.autoLoginAttempts - 1 {
+                try await Task.sleep(nanoseconds: Self.autoLoginRetryDelayMs * 1_000_000)
+            }
+        }
+        return lastFailure ?? .failure(
+            message: "Не удалось подключиться к кабинету",
+            passwordChanged: false,
+        )
     }
 
     /// [silent] используется при тапе по уведомлению: ошибки входа не показываются,
@@ -308,7 +362,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         Task {
             let result: LoginResult
             do {
-                result = try await client.login(login: login, password: password)
+                result = try await loginWithRetry(login: login, password: password, retry: auto)
             } catch is CancellationError {
                 return
             } catch {
