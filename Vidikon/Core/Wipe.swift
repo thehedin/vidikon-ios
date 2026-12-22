@@ -5,7 +5,10 @@ enum WipeState {
     static let key = "wipe_pending"
 
     static func isPending(_ defaults: UserDefaults = store()) -> Bool {
-        defaults.bool(forKey: key)
+        if defaults.bool(forKey: key) { return true }
+        // В прошлый запуск suite мог быть недоступен, и маркер ушёл в standard:
+        // без этой проверки неполный wipe не восстановился бы.
+        return UserDefaults.standard.bool(forKey: key)
     }
 
     @discardableResult
@@ -17,6 +20,8 @@ enum WipeState {
     @discardableResult
     static func clear(_ defaults: UserDefaults = store()) -> Bool {
         defaults.removeObject(forKey: key)
+        // Маркер мог остаться в standard от прошлого запуска с недоступным suite.
+        UserDefaults.standard.removeObject(forKey: key)
         return defaults.synchronize()
     }
 
