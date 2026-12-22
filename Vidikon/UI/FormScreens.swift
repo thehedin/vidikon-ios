@@ -862,7 +862,13 @@ struct PinSettingsView: View {
         switch item {
         case .enable, .newPin:
             if !PinStore.isValidPin(first) { error = "Введите четыре цифры" }
-            else if first != second { error = "PIN-код не совпадает" }
+            else if first != second {
+                error = "PIN-код не совпадает"
+                // Иначе подтверждение остаётся заполненным и ввод новых
+                // цифр блокируется до ручного удаления.
+                second = ""
+                entry = ""
+            }
             else {
                 let pin = first
                 dialog = nil

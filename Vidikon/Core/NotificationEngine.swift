@@ -705,7 +705,26 @@ final class NotificationEngine {
         let today = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 1)
         let monthStart = String(format: "%04d-%02d-01", parts.year ?? 0, parts.month ?? 0)
         let client = CabinetClient()
-        guard case .success = try? await client.login(login: login, password: password) else { return }
+        let outcome = try? await client.login(login: login, password: password)
+        guard case .success = outcome else {
+            // Заведомо неверные данные частый повтор не исправит: откладываем
+            // следующую попытку на общий интервал (сетевой сбой повторим).
+            let definitive: Bool
+            if case .failure(let message, _)? = outcome {
+                definitive = LoginFailurePolicy.isDefinitive(message)
+            } else {
+                // nil — сетевой сбой; passwordChangeRequired — нужна смена пароля.
+                definitive = outcome != nil
+            }
+            if definitive {
+                VidikonLocks.notifications.withLock {
+                    guard mayTouchState(profileId: id) else { return }
+                    if runPayments { scoped.lastPaymentCheckAt = millis }
+                    if runBalance { scoped.lastBalanceCheckAt = millis }
+                }
+            }
+            return
+        }
         let dashboard = runBalance ? (try? await client.dashboard()) : nil
         if let dashboard, id != legacyProfileId {
             _ = profiles.updateSnapshot(id: id, balance: dashboard.balance.balance, currency: dashboard.balance.currency)

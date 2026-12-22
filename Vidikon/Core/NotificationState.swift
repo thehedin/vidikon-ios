@@ -186,7 +186,13 @@ final class NotificationStateStore {
     }
 
     func clear() -> Bool {
-        for key in defaults.dictionaryRepresentation().keys {
+        // Только собственный домен suite: dictionaryRepresentation() содержит
+        // ещё глобальный и регистрационный домены, а при fallback на .standard
+        // очистка стёрла бы все настройки приложения.
+        let domain = UserDefaults(suiteName: Self.suiteName)
+            .flatMap { $0.persistentDomain(forName: Self.suiteName) }
+            ?? defaults.dictionaryRepresentation()
+        for key in domain.keys {
             defaults.removeObject(forKey: key)
         }
         return defaults.synchronize()

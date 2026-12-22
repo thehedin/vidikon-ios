@@ -830,6 +830,14 @@ final class CabinetClient {
             }
             let html = decodeBody(response.data, response: response.http)
             if !(200..<300).contains(code) {
+                // 401/403 со страницей смены пароля: отдаём реальную форму и
+                // токен, а не теряем их в общем httpError.
+                if (401...403).contains(code) {
+                    let page = CabinetPage(html: html, url: response.url.absoluteString)
+                    if looksLikePasswordChange(page) {
+                        try await ensureNotPasswordChange(page)
+                    }
+                }
                 throw httpError(code, html: html, url: response.url.absoluteString)
             }
             return CabinetPage(html: html, url: response.url.absoluteString)
