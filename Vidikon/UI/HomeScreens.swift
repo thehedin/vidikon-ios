@@ -20,7 +20,10 @@ struct RemoteImageView: View {
         .accessibilityLabel("Изображение новости")
         .task(id: urlString) {
             image = nil
-            image = await RemoteImageCache.load(urlString)
+            let loaded = await RemoteImageCache.load(urlString)
+            // Смена поста отменяет задачу: старый ответ не должен
+            // перезаписать картинку нового.
+            if !Task.isCancelled { image = loaded }
         }
     }
 }
@@ -134,7 +137,13 @@ struct HomeView: View {
                 Text([profile.contract?.nilIfBlank ?? profile.login, profile.address?.nilIfBlank].compactMap { $0 }.joined(separator: "\n"))
             }
         }
-        .onAppear { model.loadAll() }
+        .onAppear {
+            // После входа loadAll уже запущен: повторный вызов из onAppear
+            // дублировал бы все запросы кабинета. Догружаем только пустой экран.
+            if model.state.payments.isEmpty && model.state.accounts.isEmpty {
+                model.loadAll()
+            }
+        }
         .task {
             // Уведомления включены по умолчанию (как в Android-версии на
             // Android 12 и ниже): если системное разрешение ещё не спрашивали,
@@ -188,12 +197,12 @@ struct HomeView: View {
                 loadedSubscreen = screen
             }
         }
-        .onChange(of: model.state.successMessage) { message in
-            guard message != nil else { return }
-            Task {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                model.clearSuccess()
-            }
+        .task(id: model.state.successMessage) {
+            // Привязка к id отменяет прошлую задачу: старое сообщение не
+            // очистит новое раньше времени.
+            guard model.state.successMessage != nil else { return }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if !Task.isCancelled { model.clearSuccess() }
         }
     }
 

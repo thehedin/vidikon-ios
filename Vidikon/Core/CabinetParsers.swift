@@ -24,7 +24,9 @@ func normalizeAlert(_ text: String) -> String {
 
 func errorText(_ html: String) -> String? {
     guard let doc = Soup.parse(html) else { return nil }
-    for selector in [".alert-error", ".error", ".errorSummary", ".page-message"] {
+    // .page-message не берём: это общий баннер, в нём бывает и успех
+    // («тариф изменён»), а не только ошибка.
+    for selector in [".alert-error", ".error", ".errorSummary"] {
         let text = normalizeAlert(doc.first(selector)?.textValue() ?? "")
         if !text.isEmpty { return text }
     }
@@ -106,7 +108,13 @@ func promisedPaymentRejected(_ html: String) -> Bool {
 
 func promisedPaymentSucceeded(_ html: String, url: String) -> Bool {
     if promisedPaymentRejected(html) { return false }
-    if url.range(of: "payment/promisedhistory", options: .caseInsensitive) != nil { return true }
+    if url.range(of: "payment/promisedhistory", options: .caseInsensitive) != nil {
+        // Переход в историю сам по себе не доказывает успех: форма на
+        // странице или текст ошибки означают, что платёж не прошёл.
+        if Soup.parse(html)?.first("#params_2_sum") != nil { return false }
+        if errorText(html) != nil { return false }
+        return true
+    }
     guard let doc = Soup.parse(html) else { return false }
     return doc.sel(".alert-success, .alert, .page-message").contains { alert in
         let alertText = normalizeAlert(alert.textValue())
@@ -336,9 +344,20 @@ func parseAccountMeta(_ html: String) -> AccountMeta {
 
 func parseVgroups(_ payload: String) throws -> [ServiceAccount] {
     guard let data = payload.data(using: .utf8),
-          let root = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return [] }
-    guard let body = root["body"] as? [Any] else { return [] }
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else {
+        // Некорректный JSON нельзя выдавать за «услуг нет»: экран покажет
+        // пустой баланс и сломает тариф/блокировку.
+        throw CabinetFailure(message: "Не удалось разобрать список услуг")
+    }
+    guard let body = root["body"] as? [Any] else {
+        // Валидный ответ без body: пустой список услуг допустим, а ошибка
+        // VK API под ним скрывать нельзя.
+        if root["error"] != nil {
+            throw CabinetFailure(message: "Кабинет не отдал список услуг")
+        }
+        return []
+    }
     return body.compactMap { element in
         guard let row = element as? [String: Any] else { return nil }
         return ServiceAccount(

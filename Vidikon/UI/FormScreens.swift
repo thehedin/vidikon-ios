@@ -879,10 +879,15 @@ struct PinSettingsView: View {
                 busy = false
                 if ok {
                     onAuthenticated(item)
-                } else if wait > 0 {
-                    error = "Слишком много попыток. Повторите через \(Int(wait.rounded(.up))) с"
                 } else {
-                    error = "Неверный PIN-код"
+                    // Введённые цифры после ошибки не должны оставаться в поле.
+                    current = ""
+                    entry = ""
+                    if wait > 0 {
+                        error = "Слишком много попыток. Повторите через \(Int(wait.rounded(.up))) с"
+                    } else {
+                        error = "Неверный PIN-код"
+                    }
                 }
             }
         case .wipe:

@@ -3,6 +3,11 @@ import SwiftSoup
 
 final class CabinetClient {
     private let http = LimitedHTTP(requestTimeout: 45, resourceTimeout: 90)
+
+    deinit {
+        // Клиент живёт одну сессию: освобождаем URLSession вместе с ним.
+        http.shutdown()
+    }
     private let cookies = MemoryCookieJar()
     private let stateLock = NSLock()
     private var pendingChanges: [String: PendingChange] = [:]
@@ -11,7 +16,22 @@ final class CabinetClient {
     /// Последний логин этой сессии: нужен форме обязательной смены пароля.
     private var lastLogin = ""
 
+    /// Параллельные входы затирали бы cookie друг друга: выполняем по одному.
+    private let loginMutex = AsyncMutex()
+
     func login(login: String, password: String) async throws -> LoginResult {
+        await loginMutex.lock()
+        do {
+            let result = try await loginLocked(login: login, password: password)
+            await loginMutex.unlock()
+            return result
+        } catch {
+            await loginMutex.unlock()
+            throw error
+        }
+    }
+
+    private func loginLocked(login: String, password: String) async throws -> LoginResult {
         stateLock.withLock { lastLogin = login }
         // Cookie старой сессии не стираем заранее: при сетевом сбое повторный
         // вход не должен оставить живую сессию без cookie. Кэш кабинета от
@@ -437,9 +457,11 @@ final class CabinetClient {
         )
         if looksLikeLogin(response) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(response)
-        // Форма смены всё ещё на странице — кабинет вернул ошибку.
-        if response.html.contains("changeTarBtn") {
-            throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
+        // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
+        // отсутствие кнопки само по себе не доказывает успех.
+        let error = errorText(response.html)
+        if response.html.contains("changeTarBtn") || error != nil {
+            throw CabinetFailure(message: error ?? "Не удалось запланировать смену тарифа")
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
         stateLock.withLock { cachedDashboard = nil }

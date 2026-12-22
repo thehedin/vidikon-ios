@@ -1,5 +1,31 @@
 import Foundation
 
+/**
+ * Асинхронный мьютекс: actor реентерабелен, поэтому очередь ожидающих держим
+ * явно. Нужен, чтобы два входа не перемешали cookie одного клиента.
+ */
+actor AsyncMutex {
+    private var locked = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func lock() async {
+        if !locked {
+            locked = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func unlock() {
+        if waiters.isEmpty {
+            locked = false
+        } else {
+            // Владение сразу переходит следующему ожидающему: locked остаётся true.
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 actor SessionGate {
     private var inFlight: Task<Void, Error>?
 

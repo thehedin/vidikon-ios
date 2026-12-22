@@ -37,7 +37,9 @@ struct VidikonRoot: View {
             VidikonPalette.canvas.ignoresSafeArea()
             if !model.state.profilesLoaded {
                 SplashView()
-            } else if model.state.token == nil && model.state.pendingToken != nil {
+            } else if model.state.pendingToken != nil {
+                // Требование смены пароля важнее уже открытой сессии: оно может
+                // прийти при фоновом повторном входе, когда token ещё не сброшен.
                 ForcePasswordView()
             } else if model.state.token == nil && model.state.autoLoggingIn {
                 // Автовход по сохранённому профилю: стартовый флоу не мелькаем —

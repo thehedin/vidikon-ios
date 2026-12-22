@@ -249,6 +249,13 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
         _ = session
     }
 
+    /// Освобождает URLSession: сессия держит delegate (этот объект), поэтому
+    /// без явной инвалидации каждый клиент утекал бы до конца процесса.
+    /// Владелец вызывает при своём освобождении, когда запросов уже нет.
+    func shutdown() {
+        session.invalidateAndCancel()
+    }
+
     func send(
         url: URL,
         method: String,

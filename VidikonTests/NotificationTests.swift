@@ -139,6 +139,35 @@ final class NotificationTests: XCTestCase {
         XCTAssertNil(again.text)
     }
 
+    func testPendingPaymentMatchesOnlyCreditedRows() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let started = calendar.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 10))!
+        let startedAt = Int64(started.timeIntervalSince1970 * 1000)
+
+        // Отклонённая запись не закрывает заявку.
+        XCTAssertNil(matchPendingPayment(
+            payments: [Payment(date: "15 декабря 2026", amount: "100", status: "Отклонён", paymentId: "8")],
+            seenKeys: [],
+            startedAt: startedAt
+        ))
+        // Нечитаемая дата не доказывает зачисление после отправки на шлюз.
+        XCTAssertNil(matchPendingPayment(
+            payments: [Payment(date: "неизвестно", amount: "100", paymentId: "9")],
+            seenKeys: [],
+            startedAt: startedAt
+        ))
+        // В один день предпочитаем запись с суммой заявки.
+        let sameDay = [
+            Payment(date: "15 декабря 2026", amount: "100,00", paymentId: "21"),
+            Payment(date: "15 декабря 2026", amount: "250,00", paymentId: "22"),
+        ]
+        XCTAssertEqual(
+            matchPendingPayment(payments: sameDay, seenKeys: [], startedAt: startedAt, expectedSum: "250,00")?.paymentId,
+            "22"
+        )
+    }
+
     func testSyncIntervals() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!

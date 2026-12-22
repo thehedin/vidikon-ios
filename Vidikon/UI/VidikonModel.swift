@@ -176,13 +176,21 @@ struct CabinetUIState {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
     }
 
-    static func defaultPeriod(now: Date = Date(), calendar: Calendar = .current) -> (String, String) {
+    /// Григорианский календарь в поясе устройства: даты кабинета не должны
+    /// зависеть от выбранного пользователем календаря (буддийский и т.п.).
+    static func cabinetCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone.current
+        return calendar
+    }
+
+    static func defaultPeriod(now: Date = Date(), calendar: Calendar = CabinetUIState.cabinetCalendar()) -> (String, String) {
         let to = isoDate(now, calendar: calendar)
         let fromDate = calendar.date(byAdding: .month, value: -3, to: now) ?? now
         return (isoDate(fromDate, calendar: calendar), to)
     }
 
-    static func isoDate(_ date: Date, calendar: Calendar = .current) -> String {
+    static func isoDate(_ date: Date, calendar: Calendar = CabinetUIState.cabinetCalendar()) -> String {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
@@ -875,6 +883,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let store = NotificationStateStore(profileId: profileId)
         let profile = state.activeProfile
         resultPollJob = Task {
+            let pollDeadline = Int64(Date().timeIntervalSince1970 * 1000) + creditPollMaxMs
             // Опрашиваем, пока открыто окно: закрытие экрана отменяет задачу.
             while !Task.isCancelled, state.paymentResult != nil {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
@@ -885,6 +894,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 if (state.activeProfileId ?? legacyProfileId) != profileId { break }
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 if now - startedAt >= paymentPendingTtlMs { break }
+                // Опрос открытого экрана ограничен по времени: дальше заявку
+                // догоняют фон и возвращение в приложение.
+                if now >= pollDeadline { break }
                 do {
                     let payments = try await read { try await $0.paymentHistory() }
                     var credited: Payment? = nil
@@ -2040,7 +2052,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // Пока шёл повторный вход, сессию могли сменить или стереть:
             // повторять запрос в ней уже нельзя. Обычная ошибка (не
             // CancellationError), чтобы экран снял busy и показал сообщение.
-            if self.generation != generation || !retryOnExpiry {
+            if self.generation != generation || self.client !== active || !retryOnExpiry {
                 throw CabinetFailure(message: "Сессия восстановлена. Повторите действие.")
             }
             return try await block(active)
@@ -2103,3 +2115,6 @@ private let paymentPollIntervalMs: UInt64 = 10_000_000_000
 
 /** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
 private let paymentPendingTtlMs: Int64 = 72 * 60 * 60 * 1000
+
+/** Сколько опрашивать зачисление на открытом экране результата. */
+private let creditPollMaxMs: Int64 = 30 * 60 * 1000
