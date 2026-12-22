@@ -490,6 +490,7 @@ struct AddProfileView: View {
 
 struct NotificationSettingsView: View {
     @EnvironmentObject private var model: VidikonModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var systemEnabled = false
 
     var body: some View {
@@ -564,11 +565,16 @@ struct NotificationSettingsView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .padding(.top, 4)
-                .disabled(!masterOn)
                 Text("Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе").font(.caption)
             }
         }
         .task { systemEnabled = await NotificationPoster.notificationsAllowed() }
+        .onChange(of: scenePhase) { phase in
+            // Вернулись из системных настроек: перечитываем разрешение, иначе
+            // после запрета экран оставался бы в тупике с выключенным мастером.
+            guard phase == .active else { return }
+            Task { systemEnabled = await NotificationPoster.notificationsAllowed() }
+        }
     }
 
     private func binding(_ keyPath: WritableKeyPath<NotificationPreferences, Bool>) -> Binding<Bool> {

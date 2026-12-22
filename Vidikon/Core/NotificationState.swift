@@ -204,8 +204,17 @@ final class NotificationStateStore {
         return "\(base)@\(profileId)"
     }
 
+    /// Миграция однократная на процесс: параллельные store разных абонентов
+    /// иначе утащили бы легаси-состояние каждый к себе.
+    private static let migrationLock = NSLock()
+    private static var migrationDone = false
+
     private func migrateLegacyState() {
         guard let profileId else { return }
+        Self.migrationLock.lock()
+        defer { Self.migrationLock.unlock() }
+        if Self.migrationDone { return }
+        Self.migrationDone = true
         let snapshot = readSnapshot()
         guard let plan = legacyMigrationPlan(snapshot: snapshot, profileId: profileId) else { return }
         for (key, value) in plan.writes { write(value, key: key) }

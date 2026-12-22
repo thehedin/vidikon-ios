@@ -164,7 +164,11 @@ func observePayments(_ payments: [Payment], _ observation: PaymentObservation) -
     let known = payments.compactMap(paymentKey)
     var next = observation
     if !observation.baselineReady {
+        // Пустой ответ не фиксирует baseline: сбойный запрос вернул бы пустоту,
+        // и следующая успешная история пришла бы пачкой ложных «новых» платежей.
+        // Первая непустая история станет baseline молча.
         if observation.seen.isEmpty {
+            guard !payments.isEmpty else { return PaymentCheck(observation: next, text: nil) }
             next.seen = mergePaymentKeys(known, [])
             next.baselineReady = true
             return PaymentCheck(observation: next, text: nil)
@@ -223,8 +227,14 @@ func wasChargedThisMonth(payments: [Payment], rent: Double, month: Int, year: In
     payments.contains { payment in
         guard let date = parseCabinetDate(payment.date) else { return false }
         if date.day != 1 || date.month != month || normalizeYear(date.year) != year { return false }
-        guard let amount = parseMoney(payment.amount) else { return true }
-        return amount >= rent * 0.9
+        // Пополнение 1-го числа не должно считаться списанием и глушить
+        // предупреждение о балансе на весь месяц.
+        let status = (payment.status ?? "").lowercased()
+        if ["зачисл", "поступ", "пополн"].contains(where: { status.contains($0) }) { return false }
+        // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
+        // чем молчать месяц.
+        guard let amount = parseMoney(payment.amount) else { return false }
+        return abs(amount) + 0.005 >= rent * 0.9
     }
 }
 
@@ -437,6 +447,8 @@ final class NotificationEngine {
         VidikonLocks.schedule.lock()
         defer { VidikonLocks.schedule.unlock() }
         if WipeState.isPending() { return }
+        // Уведомления выключены: будить приложение незачем.
+        guard state.preferences().master else { return }
         guard hasSubscribers() else { return }
         // Политика KEEP: таймер не сбрасываем на каждый вызов. Восстанавливаем
         // после отмены (cancelRequested), после перезапуска процесса (BG-заявки
@@ -479,14 +491,28 @@ final class NotificationEngine {
     }
 
     private func handle(_ task: BGTask) {
+        // setTaskCompleted должен вызваться ровно один раз: либо по итогу
+        // работы, либо по истечении времени. Иначе система штрафует приложение.
+        let completionLock = NSLock()
+        var completed = false
+        func complete(_ success: Bool) {
+            completionLock.lock()
+            defer { completionLock.unlock() }
+            if completed { return }
+            completed = true
+            task.setTaskCompleted(success: success)
+        }
         let work = Task {
             await self.performSync()
             // Выполнившаяся заявка потреблена системой: перезаявляем на
             // следующий цикл, иначе фоновые проверки закончатся навсегда.
             self.scheduleIfNeeded(force: true)
-            task.setTaskCompleted(success: true)
+            complete(true)
         }
-        task.expirationHandler = { work.cancel() }
+        task.expirationHandler = {
+            work.cancel()
+            complete(false)
+        }
     }
 
     private func submit(_ identifier: String) {
@@ -504,7 +530,24 @@ final class NotificationEngine {
         try? BGTaskScheduler.shared.submit(request)
     }
 
+    /// Общий на процесс флаг: refresh и processing могут проснуться
+    /// одновременно, а два прохода дали бы дубли уведомлений.
+    private static let syncRunLock = NSLock()
+    private static var syncRunning = false
+
     private func performSync() async {
+        Self.syncRunLock.lock()
+        if Self.syncRunning {
+            Self.syncRunLock.unlock()
+            return
+        }
+        Self.syncRunning = true
+        Self.syncRunLock.unlock()
+        defer {
+            Self.syncRunLock.lock()
+            Self.syncRunning = false
+            Self.syncRunLock.unlock()
+        }
         if WipeState.isPending() { return }
         let preferences = state.preferences()
         guard await NotificationPoster.notificationsAllowed(), preferences.master else { return }
@@ -678,7 +721,12 @@ final class NotificationEngine {
                     scoped.notifiedInsufficient = shown
                         ? decision.notified
                         : decision.notified.subtracting([marker])
-                    scoped.balanceNotifiedCycle = decision.cycle
+                    // Пауза до следующего месяца только если предупреждение
+                    // реально показано (или проверять больше нечего): неудачный
+                    // показ не должен глушить баланс на весь месяц.
+                    if decision.shortfall == nil || shown {
+                        scoped.balanceNotifiedCycle = decision.cycle
+                    }
                     scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
                 }
             }
