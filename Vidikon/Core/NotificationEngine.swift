@@ -460,11 +460,15 @@ final class NotificationEngine {
         if !force, state.scheduleVersion == SyncSchedule.version, Self.submittedThisLaunch, !Self.cancelRequested {
             return
         }
-        submit(SyncSchedule.refreshId)
-        submit(SyncSchedule.processingId)
+        let refresh = submit(SyncSchedule.refreshId)
+        let processing = submit(SyncSchedule.processingId)
         if !force { state.scheduleVersion = SyncSchedule.version }
-        Self.submittedThisLaunch = true
-        Self.cancelRequested = false
+        // Флаг только при реальном успехе: иначе ошибка submit блокировала бы
+        // расписание до перезапуска приложения.
+        if refresh && processing {
+            Self.submittedThisLaunch = true
+            Self.cancelRequested = false
+        }
     }
 
     func cancel() {
@@ -519,7 +523,8 @@ final class NotificationEngine {
         }
     }
 
-    private func submit(_ identifier: String) {
+    @discardableResult
+    private func submit(_ identifier: String) -> Bool {
         let request: BGTaskRequest
         if identifier == SyncSchedule.processingId {
             let processing = BGProcessingTaskRequest(identifier: identifier)
@@ -531,7 +536,12 @@ final class NotificationEngine {
             refresh.earliestBeginDate = Date().addingTimeInterval(SyncSchedule.newsInterval)
             request = refresh
         }
-        try? BGTaskScheduler.shared.submit(request)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Общий на процесс флаг: refresh и processing могут проснуться
@@ -572,7 +582,7 @@ final class NotificationEngine {
             // Пустой разбор не считаем проверкой: иначе сбойный ответ VK
             // откладывал бы новости на полный интервал.
             if let posts = try? await VkClient().latestPosts(), !posts.isEmpty {
-                publishNews(posts)
+                await publishNews(posts)
             }
         }
         guard preferences.balance || preferences.payments else { return }
@@ -600,46 +610,47 @@ final class NotificationEngine {
         }
     }
 
-    private func publishNews(_ posts: [VkPost]) {
-        VidikonLocks.notifications.lock()
-        defer { VidikonLocks.notifications.unlock() }
-        if WipeState.isPending() { return }
-        state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-        guard !profiles.state().profiles.isEmpty || legacy.load() != nil else { return }
-        let newest = posts.compactMap(\.id).max()
-        if newest == nil || posts.contains(where: { $0.id == nil }) {
-            publishNewsByKey(posts)
-            return
-        }
-        let previous = state.lastPostId
-        if previous == 0 {
-            markPostsSeen(posts)
-            return
-        }
-        let fresh = freshVkPosts(posts, lastId: previous)
-        if fresh.isEmpty { return }
-        let text = newsDigestText(fresh)
-        Task {
-            let shown = await NotificationPoster.showNews(text)
-            guard shown else { return }
-            // Перепроверка под локом: пока баннер рисовался, мог начаться
-            // выход или исчезнуть последний абонент — тогда состояние не пишем.
-            VidikonLocks.notifications.withLock {
-                guard mayTouchState(profileId: nil) else { return }
-                self.markPostsSeen(posts)
-                self.state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+    /// Показ новости ожидается: BG-задача не должна завершаться раньше
+    /// реальной доставки (иначе система может убить приложение до показа).
+    private func publishNews(_ posts: [VkPost]) async {
+        // Под локом только чтение/запись состояния: ждать показ баннера
+        // с удержанным NSLock нельзя (дедлок).
+        let text: String? = VidikonLocks.notifications.withLock {
+            if WipeState.isPending() { return nil }
+            state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            guard !profiles.state().profiles.isEmpty || legacy.load() != nil else { return nil }
+            let newest = posts.compactMap(\.id).max()
+            if newest == nil || posts.contains(where: { $0.id == nil }) {
+                return plannedNewsByKey(posts)
             }
+            let previous = state.lastPostId
+            if previous == 0 {
+                markPostsSeen(posts)
+                return nil
+            }
+            let fresh = freshVkPosts(posts, lastId: previous)
+            return fresh.isEmpty ? nil : newsDigestText(fresh)
+        }
+        guard let text else { return }
+        let shown = await NotificationPoster.showNews(text)
+        guard shown else { return }
+        // Перепроверка под локом: пока баннер рисовался, мог начаться выход
+        // или исчезнуть последний абонент — тогда состояние не пишем.
+        VidikonLocks.notifications.withLock {
+            guard mayTouchState(profileId: nil) else { return }
+            markPostsSeen(posts)
         }
     }
 
-    /// Запасной путь для ленты без номеров постов. Показываем дайджест всех
-    /// новых записей: раньше в уведомлении был только самый свежий пост,
-    /// а помечались увиденными все, и остальные новые терялись.
-    private func publishNewsByKey(_ posts: [VkPost]) {
+    /// План показа для ленты без номеров постов (вызывается под локом).
+    /// Показываем дайджест всех новых записей: раньше в уведомлении был
+    /// только самый свежий пост, а помечались увиденными все, и остальные
+    /// новые терялись.
+    private func plannedNewsByKey(_ posts: [VkPost]) -> String? {
         guard let previousKey = state.lastPostKey else {
             // Первый запуск или очистка: текущую ленту считаем увиденной.
             markPostsSeen(posts)
-            return
+            return nil
         }
         let previousId = state.lastPostId
         let previousOrder = postDateOrder(previousKey.components(separatedBy: "|").last ?? "")
@@ -650,17 +661,9 @@ final class NotificationEngine {
         }
         if fresh.isEmpty {
             markPostsSeen(posts)
-            return
+            return nil
         }
-        let text = newsDigestText(fresh)
-        Task {
-            let shown = await NotificationPoster.showNews(text)
-            guard shown else { return }
-            VidikonLocks.notifications.withLock {
-                guard mayTouchState(profileId: nil) else { return }
-                self.markPostsSeen(posts)
-            }
-        }
+        return newsDigestText(fresh)
     }
 
     private func markPostsSeen(_ posts: [VkPost]) {

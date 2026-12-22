@@ -42,9 +42,11 @@ final class CabinetClient {
         }
         var start = try await fetch("/")
         var csrf = csrfFrom(start.html)
-        if csrf == nil {
-            // Форма входа не найдена (возможно, старая сессия ещё жива и
-            // отдаёт кабинет без CSRF формы): просим страницу входа заново.
+        // Если кабинет уже открыт старой сессией, форму входа не покажут:
+        // POST логина мог бы «успешно» вернуть чужой кабинет и выдать его за
+        // вход нужным логином. Чистим сессию только после удачного запроса,
+        // чтобы сетевой сбой не оставил текущую сессию без cookie.
+        if csrf == nil || !looksLikeLogin(start) {
             clearSession()
             start = try await fetch("/")
             csrf = csrfFrom(start.html)
@@ -673,6 +675,9 @@ final class CabinetClient {
             stateLock.withLock {
                             pendingChanges[token] = pending
             }
+        } else if case .success = result {
+            // Пароль сменён: старый pending с CSRF больше не нужен.
+            stateLock.withLock { pendingChanges[token] = nil }
         }
     }
 

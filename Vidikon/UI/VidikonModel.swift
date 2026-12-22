@@ -97,8 +97,9 @@ struct CabinetUIState {
     var vkLoaded = false
     var pendingToken: String?
     var passwordChangeForm: PasswordChangeForm?
-    var periodFrom = CabinetUIState.defaultPeriod().0
-    var periodTo = CabinetUIState.defaultPeriod().1
+    // Один расчёт на оба поля: два вызова на границе суток дали бы разный период.
+    var periodFrom = initialCabinetPeriod.0
+    var periodTo = initialCabinetPeriod.1
     var paymentForm: PaymentFormInfo?
     var paymentSuggestedSum: String?
     /** Нативное окно оплаты открыто: шлюз показывается внутри приложения. */
@@ -270,6 +271,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var resultPollJob: Task<Void, Never>?
     /// Поколение опроса: завершающийся старый Task не обнуляет ссылку нового.
     private var creditPollGeneration = 0
+    /// Тихая проверка зачисления уже идёт: второй запуск не нужен.
+    private var quietCreditRunning = false
     /** Экран результата уже закрывали в этом процессе: не показывать снова. */
     private var resultDismissed = false
 
@@ -282,8 +285,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     func initialize() {
         guard !initialized else { return }
         initialized = true
+        let generation = self.generation
         Task {
             let startup = await Task.detached { VidikonModel.loadStartup() }.value
+            // Пока читалось хранилище, мог пройти полный выход: старое
+            // состояние не должно вернуть удалённые профили и автовход.
+            guard self.generation == generation else { return }
             security = PinStore().settings()
             guard let saved = startup.profiles else {
                 state.wipePending = true
@@ -818,6 +825,17 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let store = NotificationStateStore(profileId: profileId)
         let startedAt = store.pendingPaymentStartedAt
         guard startedAt != 0 else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if nowMs - startedAt >= paymentPendingTtlMs {
+            // Срок истёк: не показываем «не зачислено» и не запускаем опрос.
+            VidikonLocks.notifications.withLock {
+                if store.pendingPaymentStartedAt == startedAt {
+                    store.pendingPaymentSum = nil
+                    store.pendingPaymentStartedAt = 0
+                }
+            }
+            return
+        }
         let attemptSum = store.pendingPaymentSum
         resultPollJob?.cancel()
         resultPollJob = nil
@@ -842,7 +860,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         // Платёж показан в приложении — помечаем его увиденным,
                         // чтобы общее уведомление «новый платёж» не повторилось.
                         let known = payments.compactMap { paymentKey($0) }
-                        store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
+                        store.seenPaymentKeys = mergePaymentKeys(known, store.seenPaymentKeys)
                         store.pendingPaymentSum = nil
                         store.pendingPaymentStartedAt = 0
                     }
@@ -918,7 +936,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         if let match {
                             credited = match
                             let known = payments.compactMap { paymentKey($0) }
-                            store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
+                            store.seenPaymentKeys = mergePaymentKeys(known, store.seenPaymentKeys)
                             store.pendingPaymentSum = nil
                             store.pendingPaymentStartedAt = 0
                         }
@@ -965,8 +983,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
         let startedAt = store.pendingPaymentStartedAt
-        guard startedAt != 0, state.token != nil else { return }
+        guard startedAt != 0, state.token != nil, !quietCreditRunning else { return }
+        quietCreditRunning = true
         Task {
+            defer { quietCreditRunning = false }
             do {
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 if now - startedAt >= paymentPendingTtlMs {
@@ -990,7 +1010,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     if let match {
                         credited = match
                         let known = payments.compactMap { paymentKey($0) }
-                        store.seenPaymentKeys = Set((known + Array(store.seenPaymentKeys)).prefix(500))
+                        store.seenPaymentKeys = mergePaymentKeys(known, store.seenPaymentKeys)
                         store.pendingPaymentSum = nil
                         store.pendingPaymentStartedAt = 0
                     }
@@ -2155,6 +2175,9 @@ private let paymentPollIntervalMs: UInt64 = 10_000_000_000
 
 /** Срок жизни заявки на оплату: дольше платить обычно не зачисляют. */
 private let paymentPendingTtlMs: Int64 = 72 * 60 * 60 * 1000
+
+/** Начальный период истории: считается один раз на оба поля. */
+private let initialCabinetPeriod = CabinetUIState.defaultPeriod()
 
 /** Сколько опрашивать зачисление на открытом экране результата. */
 private let creditPollMaxMs: Int64 = 30 * 60 * 1000
