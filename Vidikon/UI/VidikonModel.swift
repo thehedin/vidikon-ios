@@ -956,7 +956,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                             profileId: profileId,
                             contract: profile?.contract,
                             address: profile?.address,
-                            amount: parseMoney(credited.amount) ?? 0
+                            amount: parseMoney(credited.amount)
                         )
                         break
                     }
@@ -1024,7 +1024,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         profileId: profileId,
                         contract: profile?.contract,
                         address: profile?.address,
-                        amount: parseMoney(credited.amount) ?? 0
+                        amount: parseMoney(credited.amount)
                     )
                 }
             } catch is SessionExpiredError {

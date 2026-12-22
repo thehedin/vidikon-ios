@@ -312,7 +312,11 @@ enum NotificationPoster {
 
     static func showNews(_ text: String) async -> Bool {
         let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        let heading = lines.first.flatMap { $0.count <= 60 ? String($0) : nil }
+        // Заголовок из первой строки только когда строк несколько: иначе
+        // title и body были бы одним и тем же текстом.
+        let heading = lines.count > 1
+            ? lines.first.flatMap { $0.count <= 60 ? String($0) : nil }
+            : nil
         let title = heading ?? "Новость от Видикон"
         let body = (heading != nil && lines.count > 1) ? lines.dropFirst().joined(separator: "\n") : text
         return await show(
@@ -357,9 +361,11 @@ enum NotificationPoster {
      * это ответ на действие самого пользователя, поэтому не зависит
      * от переключателя «Новые платежи».
      */
-    static func showPaymentCredited(profileId: String, contract: String?, address: String?, amount: Double) async -> Bool {
+    static func showPaymentCredited(profileId: String, contract: String?, address: String?, amount: Double?) async -> Bool {
         let body = [
-            "Платёж на сумму \(formatRubles(amount)) зачислен на баланс",
+            // Сумму может не быть в тексте истории: не показываем «0 рублей».
+            amount.map { "Платёж на сумму \(formatRubles($0)) зачислен на баланс" }
+                ?? "Платёж зачислен на баланс",
             profileLine(contract, address),
         ].compactMap { $0 }.joined(separator: "\n")
         return await show(
