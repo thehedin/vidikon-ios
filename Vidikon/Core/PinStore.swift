@@ -8,10 +8,23 @@ final class PinStore {
     private let keyLength = 32
     private let saltLength = 16
 
-    /// Общий на процесс счётчик ошибок: PinStore создаётся заново на каждую
-    /// проверку, а пауза должна переживать эти экземпляры. Доступ под VidikonLocks.pin.
-    private static var failedAttempts = 0
-    private static var blockedUntil = Date.distantPast
+    /// Счётчик ошибок и пауза живут в UserDefaults: PinStore создаётся заново
+    /// на каждую проверку, а force-quit не должен снимать паузу.
+    /// Доступ под VidikonLocks.pin.
+    private static let attemptsKey = "vidikon.pin.failedAttempts"
+    private static let blockedUntilKey = "vidikon.pin.blockedUntil"
+
+    private static func storedBlockedUntil() -> Date {
+        Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: blockedUntilKey))
+    }
+
+    private static func storeFailure(_ failures: Int, delay: TimeInterval) {
+        UserDefaults.standard.set(failures, forKey: attemptsKey)
+        UserDefaults.standard.set(
+            delay > 0 ? Date().addingTimeInterval(delay).timeIntervalSince1970 : 0,
+            forKey: blockedUntilKey
+        )
+    }
 
     func settings() -> SecuritySettings {
         VidikonLocks.pin.lock()
@@ -26,8 +39,10 @@ final class PinStore {
         guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else {
             return SecuritySettings(corrupted: true)
         }
-        // Непустая, но не декодируемая запись = тот же самозамок без входа.
-        let hasPin = Data(base64Encoded: record.salt)?.isEmpty == false &&
+        // Непустая, но не декодируемая запись (или чужой kdf) = тот же
+        // самозамок без входа: verify такое всё равно не примет.
+        let hasPin = record.kdf == "PBKDF2WithHmacSHA256" &&
+            Data(base64Encoded: record.salt)?.isEmpty == false &&
             Data(base64Encoded: record.hash)?.isEmpty == false
         if record.enabled && !hasPin { return SecuritySettings(corrupted: true) }
         return SecuritySettings(
@@ -61,22 +76,21 @@ final class PinStore {
         defer { VidikonLocks.pin.unlock() }
         // После серии ошибок проверку приостанавливаем: 4 цифры слишком легко
         // перебрать, а PBKDF2 не запускаем вовсе, пока действует пауза.
-        if Date() < Self.blockedUntil { return false }
+        if Date() < Self.storedBlockedUntil() { return false }
         let ok = verifyLocked(pin: pin)
         if ok {
-            Self.failedAttempts = 0
-            Self.blockedUntil = .distantPast
+            resetAttemptsLocked()
         } else {
-            Self.failedAttempts += 1
+            let failures = UserDefaults.standard.integer(forKey: Self.attemptsKey) + 1
             let delay: TimeInterval
-            switch Self.failedAttempts {
+            switch failures {
             case ..<5: delay = 0
             case ..<10: delay = 30
             case ..<15: delay = 120
             case ..<20: delay = 600
             default: delay = 1800
             }
-            if delay > 0 { Self.blockedUntil = Date().addingTimeInterval(delay) }
+            Self.storeFailure(failures, delay: delay)
         }
         return ok
     }
@@ -85,7 +99,7 @@ final class PinStore {
     func lockoutRemaining() -> TimeInterval {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        return max(0, Self.blockedUntil.timeIntervalSinceNow)
+        return max(0, Self.storedBlockedUntil().timeIntervalSinceNow)
     }
 
     private func verifyLocked(pin: String) -> Bool {
@@ -131,8 +145,8 @@ final class PinStore {
 
     /// Новый PIN или снятие защиты сбрасывают паузу после серии ошибок.
     private func resetAttemptsLocked() {
-        Self.failedAttempts = 0
-        Self.blockedUntil = .distantPast
+        UserDefaults.standard.removeObject(forKey: Self.attemptsKey)
+        UserDefaults.standard.removeObject(forKey: Self.blockedUntilKey)
     }
 
     static func isValidPin(_ pin: String) -> Bool {

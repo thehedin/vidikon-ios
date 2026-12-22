@@ -63,11 +63,10 @@ actor SessionGate {
             }
         }
         inFlight = task
-        defer {
-            if inFlight === task {
-                inFlight = nil
-            }
-        }
+        // Новый Task может назначить только этот вызов (ожидающие видят уже
+        // готовый inFlight и не перезаписывают его), поэтому очистка без
+        // сравнения личности: у Task нет ссылочной идентичности.
+        defer { inFlight = nil }
         try await task.value
     }
 }

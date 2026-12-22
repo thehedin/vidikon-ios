@@ -39,7 +39,7 @@ final class VkClient {
     }
 
     func parseWallPosts(_ html: String, limit: Int) -> [VkPost] {
-        guard let json = extractJSONObject(html, marker: "{\"apiPrefetchCache\"") else { return [] }
+        guard let json = extractJSONObject(html, marker: "\"apiPrefetchCache\"") else { return [] }
         let normalized = normalizeLenientJSONNumbers(json)
         guard let data = normalized.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -410,10 +410,24 @@ private func stripLeadingZeroes(_ token: String) -> String {
 }
 
 func extractJSONObject(_ html: String, marker: String) -> String? {
-    guard let start = html.range(of: marker) else { return nil }
+    guard let markerRange = html.range(of: marker) else { return nil }
+    // Маркер может быть ключом без открывающей скобки: начинаем с ближайшей
+    // «{» перед ним, чтобы пробелы в ответе ВК не ломали разбор.
+    var start = markerRange.lowerBound
+    if html[start] != "{" {
+        while start > html.startIndex {
+            let previous = html.index(before: start)
+            if html[previous] == "{" {
+                start = previous
+                break
+            }
+            start = previous
+        }
+    }
+    guard html[start] == "{" else { return nil }
     // Идём по Substring индексами, не копируя остаток страницы в [Character]:
     // на 8-МБ ответе ВК массив символов съедал десятки мегабайт.
-    let slice = html[start.lowerBound...]
+    let slice = html[start...]
     var depth = 0
     var inString = false
     var escaped = false
