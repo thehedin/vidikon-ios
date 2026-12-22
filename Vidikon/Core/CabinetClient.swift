@@ -441,6 +441,8 @@ final class CabinetClient {
         if response.html.contains("changeTarBtn") {
             throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
         }
+        // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
+        stateLock.withLock { cachedDashboard = nil }
         return "Смена тарифного плана запланирована"
     }
 
