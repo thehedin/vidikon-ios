@@ -95,32 +95,59 @@ func paymentDayNumber(_ payment: Payment?) -> Int {
 }
 
 /**
- * Находит в истории платёж, закрывающий заявку: первую запись, которой ещё
- * не было в увиденных и появившуюся не раньше отправки на шлюз. Сумма может
- * отличаться — на странице шлюза её можно изменить, поэтому сопоставляем
- * «самая старая новая запись ↔ самая старая заявка».
+ * Находит в истории платёж, закрывающий заявку: запись, которой ещё не было
+ * в увиденных, с не отменённым статусом и датой не раньше отправки на шлюз.
+ * Сумма может отличаться — на странице шлюза её можно изменить, поэтому при
+ * равных днях предпочитаем совпадение суммы, а не произвольную запись.
  */
 func matchPendingPayment(
     payments: [Payment],
     seenKeys: Set<String>,
-    startedAt: Int64
+    startedAt: Int64,
+    expectedSum: String? = nil
 ) -> Payment? {
     let attemptDate = Date(timeIntervalSince1970: Double(startedAt) / 1000)
     let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: attemptDate)
     let attemptDay = (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
-    return payments
-        .compactMap { payment -> (String, Payment)? in
-            paymentKey(payment).map { ($0, payment) }
+    let expectedAmount = parseMoney(expectedSum)
+    var uniqueKeys = Set<String>()
+    let candidates = payments.compactMap { payment -> (String, Payment)? in
+        guard let key = paymentKey(payment), uniqueKeys.insert(key).inserted else { return nil }
+        return (key, payment)
+    }
+    func rank(_ item: (String, Payment)) -> (Int, Int, Int64) {
+        let payment = item.1
+        let amount = parseMoney(payment.amount)
+        let amountRank: Int
+        if let expectedAmount, let amount, abs(amount - expectedAmount) < 0.005 {
+            amountRank = 0
+        } else {
+            amountRank = 1
         }
+        let id = Int64(payment.paymentId?.trimmingCharacters(in: .whitespaces) ?? "") ?? Int64.max
+        return (amountRank, paymentDayNumber(payment), id)
+    }
+    return candidates
         .filter { key, payment in
-            !seenKeys.contains(key) &&
-                (paymentDayNumber(payment) == 0 || paymentDayNumber(payment) >= attemptDay)
+            // Нечитаемая дата не доказывает зачисление после отправки на
+            // шлюз: такую запись тихо покажет общее уведомление о платеже.
+            let day = paymentDayNumber(payment)
+            return !seenKeys.contains(key) && day != 0 && day >= attemptDay &&
+                paymentIsCredited(payment.status)
         }
-        .min { left, right in
-            let leftDay = paymentDayNumber(left.1)
-            let rightDay = paymentDayNumber(right.1)
-            return (leftDay == 0 ? Int.max : leftDay) < (rightDay == 0 ? Int.max : rightDay)
-        }?.1
+        .min { rank($0) < rank($1) }?.1
+}
+
+/**
+ * Статус записи не говорит об отказе/отмене. Пустой или неизвестный статус
+ * не отбрасываем: лучше не показать ложное зачисление, чем потерять реальный
+ * платёж.
+ */
+func paymentIsCredited(_ status: String?) -> Bool {
+    let value = status?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+    if value.isEmpty { return true }
+    let failed = ["отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен", "возврат"]
+    return !failed.contains { value.contains($0) }
 }
 
 struct PaymentObservation: Equatable {

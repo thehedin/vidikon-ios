@@ -126,9 +126,14 @@ final class ProfileStore {
         return loaded
     }
 
+    /// Любая запись профилей запрещена, пока активен маркер полного выхода:
+    /// иначе доработавшая корутина входа воскресит удалённые пароли.
+    private func canMutate() -> Bool { !WipeState.isPending() }
+
     func add(login: String, password: String) -> AddProfileResult {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
+        guard canMutate() else { return .storageError }
         let cleanLogin = login.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanLogin.isEmpty || password.isEmpty { return .invalidCredentials }
         guard let current = read() else { return .storageError }
@@ -148,14 +153,16 @@ final class ProfileStore {
     func setActive(id: String) -> Bool {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let current = read(), current.profiles.contains(where: { $0.id == id }) else { return false }
+        guard canMutate(), let current = read(),
+              current.profiles.contains(where: { $0.id == id }) else { return false }
         return write(ProfileState(profiles: current.profiles, activeId: id))
     }
 
     func update(id: String, transform: (Profile) -> Profile) -> Profile? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let current = read(), let index = current.profiles.firstIndex(where: { $0.id == id }) else { return nil }
+        guard canMutate(), let current = read(),
+              let index = current.profiles.firstIndex(where: { $0.id == id }) else { return nil }
         var updated = transform(current.profiles[index])
         updated.id = id
         var profiles = current.profiles
@@ -190,11 +197,13 @@ final class ProfileStore {
     func remove(id: String) -> ProfileState? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let current = read() else { return nil }
+        guard canMutate(), let current = read() else { return nil }
         let profiles = current.profiles.filter { $0.id != id }
         let activeId = current.activeId == id ? nil : current.activeId
         let next = ProfileRules.sanitize(profiles, activeId: activeId)
-        guard write(next) else { return current }
+        // Возвращаем nil при сбое записи: вызывающий не должен сообщить об
+        // успешном удалении, пока старый профиль остаётся в Keychain.
+        guard write(next) else { return nil }
         return next
     }
 
@@ -212,7 +221,7 @@ final class ProfileStore {
         if cleanLogin.isEmpty || secret.isEmpty { return nil }
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let current = read(), current.profiles.isEmpty else { return nil }
+        guard canMutate(), let current = read(), current.profiles.isEmpty else { return nil }
         let profile = Profile(id: ProfileRules.newId(), login: cleanLogin, password: secret)
         guard write(ProfileState(profiles: [profile], activeId: profile.id)) else { return nil }
         return profile

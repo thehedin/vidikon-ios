@@ -231,9 +231,17 @@ struct LockScreen: View {
         Task {
             // PBKDF2 на 120 000 итераций не должен подвешивать UI.
             let ok = await Task.detached { PinStore().verify(pin: candidate) }.value
+            let wait = await Task.detached { PinStore().lockoutRemaining() }.value
             busy = false
             pin = ""
-            if ok { lock.unlock() } else { message = "Неверный PIN-код" }
+            if ok {
+                lock.unlock()
+            } else if wait > 0 {
+                // Честно объясняем паузу: иначе верный PIN выглядит «неверным».
+                message = "Слишком много попыток. Повторите через \(Int(wait.rounded(.up))) с"
+            } else {
+                message = "Неверный PIN-код"
+            }
         }
     }
 
