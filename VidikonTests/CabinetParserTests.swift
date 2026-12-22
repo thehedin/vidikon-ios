@@ -33,16 +33,16 @@ final class CabinetParserTests: XCTestCase {
 
     func testParsesPaymentForm() throws {
         let form = try XCTUnwrap(parsePaymentForm(try Fixtures.html("payment_pay_live")))
-        XCTAssertEqual(form.agreement, "100002")
-        XCTAssertEqual(form.agrmid, "11001")
+        XCTAssertEqual(form.agreement, "000000")
+        XCTAssertEqual(form.agrmid, "90001")
         XCTAssertEqual(form.minAmount!, 10, accuracy: 0.001)
         XCTAssertNotNil(form.csrf)
     }
 
     func testParsesPromisedPaymentInfo() throws {
         let info = try XCTUnwrap(parsePromisedInfo(try Fixtures.html("payment_promised_step1")))
-        XCTAssertEqual(info.agreement, "100002")
-        XCTAssertEqual(info.agrmid, "11001")
+        XCTAssertEqual(info.agreement, "000000")
+        XCTAssertEqual(info.agrmid, "90001")
         XCTAssertEqual(info.validUntil, "25 ноября 2026")
         XCTAssertEqual(info.minAmount, "1,00")
         XCTAssertEqual(info.maxAmount, "150,00")
@@ -62,7 +62,7 @@ final class CabinetParserTests: XCTestCase {
     func testParsesFilteredHistory() throws {
         let items = parsePayments(try Fixtures.html("payment_history_filtered"))
         XCTAssertEqual(items.count, 4)
-        XCTAssertTrue(items.allSatisfy { $0.contract == "100002" })
+        XCTAssertTrue(items.allSatisfy { $0.contract == "000000" })
     }
 
     func testUsesSiteMessageWhenPromisedAlreadyMade() throws {
@@ -85,7 +85,7 @@ final class CabinetParserTests: XCTestCase {
         <div class="alert alert-error">Минимальная сумма платежа — 10 руб.</div>
         <form action="/api.php?r=payment/paymaster">
           <input id="params_2_sum" name="params[2][sum]" value="5">
-          <input id="params_2_agrmid" name="params[2][agrmid]" value="11001">
+          <input id="params_2_agrmid" name="params[2][agrmid]" value="90001">
         </form>
         </body></html>
         """
@@ -147,10 +147,10 @@ final class CabinetParserTests: XCTestCase {
 
     func testParsesVoluntaryBlockForm() throws {
         let form = try XCTUnwrap(parseVoluntaryBlockForm(try Fixtures.html("voluntary_block_step1")))
-        XCTAssertEqual(form.agreement, "100001")
-        XCTAssertEqual(form.agrmid, "11003")
-        XCTAssertEqual(form.account, "v_10.0.0.1:1")
-        XCTAssertEqual(form.vgid, "22001")
+        XCTAssertEqual(form.agreement, "000001")
+        XCTAssertEqual(form.agrmid, "90003")
+        XCTAssertEqual(form.account, "demo-account-1")
+        XCTAssertEqual(form.vgid, "92001")
         XCTAssertEqual(form.available, "2")
         XCTAssertTrue(form.period?.contains("7") == true)
         XCTAssertEqual(form.startDate, "25.11.2026")
@@ -160,14 +160,14 @@ final class CabinetParserTests: XCTestCase {
 
     func testParsesVoluntaryBlockPreview() throws {
         let preview = try XCTUnwrap(parseVoluntaryBlockPreview(try Fixtures.html("voluntary_post_invalid_date")))
-        XCTAssertEqual(preview.agreement, "100001")
-        XCTAssertEqual(preview.account, "v_10.0.0.1:1")
+        XCTAssertEqual(preview.agreement, "000001")
+        XCTAssertEqual(preview.account, "demo-account-1")
         XCTAssertEqual(preview.from, "01.01.2020")
         XCTAssertEqual(preview.to, "08.01.2020")
         XCTAssertEqual(preview.duration, "7")
         XCTAssertEqual(preview.done, "2")
-        XCTAssertEqual(preview.vgid, "22001")
-        XCTAssertEqual(preview.agrmid, "11003")
+        XCTAssertEqual(preview.vgid, "92001")
+        XCTAssertEqual(preview.agrmid, "90003")
         XCTAssertNotNil(preview.csrf)
     }
 
@@ -219,8 +219,8 @@ final class CabinetParserTests: XCTestCase {
     func testParsesTariffChangeAccounts() throws {
         let accounts = parseTariffChangeAccounts(try Fixtures.html("tariff_step1"))
         XCTAssertEqual(accounts.count, 1)
-        XCTAssertEqual(accounts.first?.vgid, "62001")
-        XCTAssertEqual(accounts.first?.account, "v_10.0.0.2:1")
+        XCTAssertEqual(accounts.first?.vgid, "91001")
+        XCTAssertEqual(accounts.first?.account, "demo-account-2")
         XCTAssertEqual(accounts.first?.currentTariff, "Интернет-100")
         XCTAssertEqual(accounts.first?.fee, "500,00 руб.")
     }
@@ -238,9 +238,9 @@ final class CabinetParserTests: XCTestCase {
 
     func testParsesTariffChangeInfo() throws {
         let parsed = try XCTUnwrap(parseTariffChangeInfo(try Fixtures.html("tariff_step3")))
-        XCTAssertEqual(parsed.vgid, "62001")
+        XCTAssertEqual(parsed.vgid, "91001")
         XCTAssertEqual(parsed.tarid, "722")
-        XCTAssertEqual(parsed.account, "v_10.0.0.2:1")
+        XCTAssertEqual(parsed.account, "demo-account-2")
         XCTAssertEqual(parsed.tariff, "Интернет-700")
         XCTAssertEqual(parsed.defaultDate, "2027-01-01")
     }
