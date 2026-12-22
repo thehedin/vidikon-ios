@@ -93,25 +93,28 @@ struct VidikonRoot: View {
         .onAppear { model.initialize() }
         .task(id: model.pendingNotification?.id) {
             guard let request = model.pendingNotification else { return }
-            // Тап по уведомлению: ждём снятия замка, завершения навязанной
-            // смены пароля, чтения профилей и окончания текущих операций.
-            while !Task.isCancelled {
+            // Ждём завершения блокировки и любой операции над сессией:
+            // пока профиль/загрузка в процессе, переключать абонента и
+            // применять вкладку нельзя — можно попасть в чужую сессию.
+            let deadline = Date().addingTimeInterval(60)
+            while !Task.isCancelled, Date() < deadline {
                 let ready = !lock.isLocked
                     && model.state.pendingToken == nil
                     && model.state.profilesLoaded
-                    && !model.state.loading
-                    && !model.state.profileBusy
+                    && !model.state.sessionBusy
+                    && !model.state.autoLoggingIn
                 if ready { break }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             guard !Task.isCancelled else { return }
-            // Сессии может не быть (умерла или истекла при возвращении в приложение):
-            // тихо входим по сохранённому профилю и ждём токен до применения вкладки.
+            // При тихом холодном старте сессии ещё может не быть:
+            // поднимаем её без показа экрана входа и ошибок.
             if model.state.token == nil {
                 model.loginForNotification()
-                while !Task.isCancelled {
+                let loginDeadline = Date().addingTimeInterval(60)
+                while !Task.isCancelled, Date() < loginDeadline {
                     if model.state.token != nil { break }
-                    // Навязанная смена пароля ещё не закончена — deep-link жив.
+                    // Требуется смена пароля — без inplace-входа вкладку не применить.
                     if model.state.pendingToken != nil {
                         try? await Task.sleep(nanoseconds: 200_000_000)
                         continue
@@ -122,12 +125,20 @@ struct VidikonRoot: View {
                 }
             }
             guard !Task.isCancelled else { return }
-            if let profileId = request.profileId {
-                // Неизвестный профиль — запрос просто игнорируется.
-                if model.state.savedProfiles.contains(where: { $0.id == profileId }) {
-                    model.switchProfile(id: profileId, silent: true)
+            if let profileId = request.profileId,
+               model.state.savedProfiles.contains(where: { $0.id == profileId }),
+               model.state.activeProfileId != profileId {
+                // Переключение может оказаться занятым (например, идёт загрузка
+                // после автологина): повторяем до реального старта сессии.
+                let switchDeadline = Date().addingTimeInterval(15)
+                while !Task.isCancelled, Date() < switchDeadline {
+                    if model.switchProfile(id: profileId, silent: true) { break }
+                    if model.state.activeProfileId == profileId { break }
+                    if model.state.pendingToken != nil { break }
+                    try? await Task.sleep(nanoseconds: 200_000_000)
                 }
             }
+            guard !Task.isCancelled else { return }
             model.applyNotificationTab(request.tab)
             model.consumeNotification()
         }

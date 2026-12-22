@@ -719,12 +719,23 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
     }
 
+    private func clearPendingPayment() {
+        let profileId = state.activeProfileId ?? legacyProfileId
+        VidikonLocks.notifications.withLock {
+            let store = NotificationStateStore(profileId: profileId)
+            store.pendingPaymentSum = nil
+            store.pendingPaymentStartedAt = 0
+        }
+    }
+
     /** Заявка ждёт зачисления: сумма и время отправки хранятся в состоянии абонента. */
     private func rememberPendingPayment(_ sum: String) {
         let profileId = state.activeProfileId ?? legacyProfileId
-        let store = NotificationStateStore(profileId: profileId)
-        store.pendingPaymentSum = sum.trimmingCharacters(in: .whitespaces)
-        store.pendingPaymentStartedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        VidikonLocks.notifications.withLock {
+            let store = NotificationStateStore(profileId: profileId)
+            store.pendingPaymentSum = sum.trimmingCharacters(in: .whitespaces)
+            store.pendingPaymentStartedAt = Int64(Date().timeIntervalSince1970 * 1000)
+        }
         // Новая заявка — экран результата снова можно показывать.
         resultDismissed = false
     }
@@ -741,7 +752,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      */
     func paymentWindowClosed(progressed: Bool) {
         state.paymentGatewayUrl = nil
-        guard progressed else { return }
+        guard progressed else {
+            // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
+            // не показываем «Ожидание зачисления...» при следующем возвращении.
+            clearPendingPayment()
+            return
+        }
         checkPendingCredit()
     }
 
