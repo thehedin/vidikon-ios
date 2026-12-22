@@ -632,18 +632,27 @@ final class NotificationEngine {
         }
     }
 
+    /// Запасной путь для ленты без номеров постов. Показываем дайджест всех
+    /// новых записей: раньше в уведомлении был только самый свежий пост,
+    /// а помечались увиденными все, и остальные новые терялись.
     private func publishNewsByKey(_ posts: [VkPost]) {
-        guard let post = posts.max(by: { postDateOrder($0.date) < postDateOrder($1.date) }),
-              let key = postKey(post)
-        else { return }
-        let previous = state.lastPostKey
-        let seenById = post.id != nil && state.lastPostId != 0 && (post.id ?? 0) <= state.lastPostId
-        if seenById || previous == nil || previous == key {
+        guard let previousKey = state.lastPostKey else {
+            // Первый запуск или очистка: текущую ленту считаем увиденной.
             markPostsSeen(posts)
             return
         }
-        let text = post.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.isEmpty { return }
+        let previousId = state.lastPostId
+        let previousOrder = postDateOrder(previousKey.components(separatedBy: "|").last ?? "")
+        let fresh = posts.filter { post in
+            let newerById = post.id != nil && previousId != 0 && (post.id ?? 0) > previousId
+            let newerByDate = postDateOrder(post.date) > previousOrder
+            return (newerById || newerByDate) && postKey(post) != previousKey
+        }
+        if fresh.isEmpty {
+            markPostsSeen(posts)
+            return
+        }
+        let text = newsDigestText(fresh)
         Task {
             let shown = await NotificationPoster.showNews(text)
             guard shown else { return }

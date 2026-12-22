@@ -46,6 +46,9 @@ struct ConnectClient {
     private static let ajaxURL = URL(string: "https://vidikon.tv/wp-admin/admin-ajax.php")!
     private static let pageURL = URL(string: "https://vidikon.tv/internet/")!
     private static let formAction = "elementor_pro_forms_send_form"
+    /// Антибот-челлендж Beget пропускает повтор с этой cookie: значение
+    /// публичное, не секрет, и нужно только после челленджа.
+    private static let begetChallengeCookie = "beget=begetok"
     private static let browserUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
         "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -265,7 +268,7 @@ struct ConnectClient {
         request.setValue(Self.browserUA, forHTTPHeaderField: "User-Agent")
         request.setValue("ru,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         if begetCookie {
-            request.setValue("beget=begetok", forHTTPHeaderField: "Cookie")
+            request.setValue(Self.begetChallengeCookie, forHTTPHeaderField: "Cookie")
         }
         #if DEBUG
         if let mocked = DemoMode.connectBody(url: Self.pageURL, body: nil) {
@@ -289,7 +292,7 @@ struct ConnectClient {
         request.setValue(Self.browserUA, forHTTPHeaderField: "User-Agent")
         request.setValue(Self.pageURL.absoluteString, forHTTPHeaderField: "Referer")
         if begetCookie {
-            request.setValue("beget=begetok", forHTTPHeaderField: "Cookie")
+            request.setValue(Self.begetChallengeCookie, forHTTPHeaderField: "Cookie")
         }
         if urlEncoded {
             var components = URLComponents()

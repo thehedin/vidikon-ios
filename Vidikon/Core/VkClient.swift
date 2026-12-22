@@ -411,12 +411,16 @@ private func stripLeadingZeroes(_ token: String) -> String {
 
 func extractJSONObject(_ html: String, marker: String) -> String? {
     guard let start = html.range(of: marker) else { return nil }
-    let chars = Array(html[start.lowerBound...])
+    // Идём по Substring индексами, не копируя остаток страницы в [Character]:
+    // на 8-МБ ответе ВК массив символов съедал десятки мегабайт.
+    let slice = html[start.lowerBound...]
     var depth = 0
     var inString = false
     var escaped = false
-    var end = 0
-    for (index, character) in chars.enumerated() {
+    var end: String.Index?
+    var index = slice.startIndex
+    while index < slice.endIndex {
+        let character = slice[index]
         if inString {
             if escaped {
                 escaped = false
@@ -425,9 +429,7 @@ func extractJSONObject(_ html: String, marker: String) -> String? {
             } else if character == "\"" {
                 inString = false
             }
-            continue
-        }
-        if character == "\"" {
+        } else if character == "\"" {
             inString = true
         } else if character == "{" {
             depth += 1
@@ -438,9 +440,10 @@ func extractJSONObject(_ html: String, marker: String) -> String? {
                 break
             }
         }
+        index = slice.index(after: index)
     }
-    if depth != 0 { return nil }
-    return String(chars[0...end])
+    guard depth == 0, let end else { return nil }
+    return String(slice[...end])
 }
 
 private struct VkParseSkip: Error {}
