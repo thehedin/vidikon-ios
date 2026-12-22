@@ -155,7 +155,14 @@ struct HomeView: View {
             loadedSubscreen = nil
         }
         .onChange(of: model.subScreen) { screen in
-            guard let screen, loadedSubscreen != screen else { return }
+            guard let screen else {
+                // Подэкран закрыли не через closeSub (выход, смена абонента,
+                // wipe): следующее открытие должно загрузить данные заново,
+                // иначе показали бы форму прошлого абонента.
+                loadedSubscreen = nil
+                return
+            }
+            guard loadedSubscreen != screen else { return }
             switch screen {
             case .pay where model.state.paymentForm == nil && !model.state.paymentBusy:
                 loadedSubscreen = screen

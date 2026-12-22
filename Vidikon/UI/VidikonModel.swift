@@ -1720,8 +1720,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     func saveNotificationPreferences(_ value: NotificationPreferences) {
         notifications.savePreferences(value)
         objectWillChange.send()
-        if value.master, !state.savedProfiles.isEmpty {
-            engine.scheduleIfNeeded()
+        if value.master {
+            if !state.savedProfiles.isEmpty {
+                engine.scheduleIfNeeded()
+            }
+        } else {
+            // Выключили уведомления — снимаем и фоновые задачи, чтобы они
+            // не будили приложение впустую.
+            engine.cancel()
         }
     }
 
