@@ -241,6 +241,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// «нет сессии → сессия», гасится по завершении анимации — иначе
     /// кабинет успевает отрисоваться кадром раньше приветствия.
     @Published private(set) var greetingActive = false
+    /// Приветствие после автовхода: под ним сплэш, а не экран логина.
+    @Published private(set) var greetingFromAutoLogin = false
     @Published var tab: HomeTab = .balance
     @Published var subScreen: HomeSubScreen?
     /// Тап по уведомлению: потребляется в VidikonRoot (см. task по id).
@@ -1734,6 +1736,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     func dismissGreeting() {
         greetingActive = false
+        greetingFromAutoLogin = false
     }
 
     func wipeAll(success: String? = nil) {
@@ -1963,10 +1966,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         guard case .success(let token, let balance, let accounts) = result else { return false }
         // Приветствие — только при переходе «нет сессии → сессия»;
         // выставляем синхронно с токеном (см. greetingActive).
+        //
+        // Фон приветствия зависит от источника входа: после автовхода под ним
+        // сплэш, после ручного — экран логина. Сам autoLoggingIn при успехе
+        // гасим (иначе deep-link ждёт его сброса до таймаута), поэтому
+        // запоминаем значение отдельно.
         let hadNoSession = state.token == nil
+        let greetingFromAuto = state.autoLoggingIn
         state.loading = false
-        // Флаг автовхода гасим при успехе: иначе deep-link ждёт его сброса
-        // до таймаута, а стартовый флоу считает вход незавершённым.
         state.autoLoggingIn = false
         state.profileBusy = false
         state.token = token
@@ -1986,6 +1993,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // только после рестарта приложения.
         startNews()
         greetingActive = hadNoSession
+        greetingFromAutoLogin = hadNoSession && greetingFromAuto
         return true
     }
 
