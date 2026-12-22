@@ -315,7 +315,15 @@ struct ConnectClient {
             return mocked
         }
         #endif
-        let (data, _) = try await URLSession.shared.data(for: request)
-        return String(data: data, encoding: .utf8) ?? ""
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let body = String(data: data, encoding: .utf8) ?? ""
+        // Челендж Beget приходит и с ошибочным кодом: его тело нужно
+        // разобрать, а не превращать в «не удалось отправить».
+        if let code = (response as? HTTPURLResponse)?.statusCode,
+           !(200..<300).contains(code),
+           !isBegetChallenge(body) {
+            throw ConnectError(message: "Сайт провайдера недоступен (HTTP \(code))")
+        }
+        return body
     }
 }

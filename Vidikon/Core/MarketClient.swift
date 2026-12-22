@@ -26,6 +26,10 @@ struct MarketProduct: Equatable {
 /// (MarketClient.kt): те же адреса, заголовки и разбор ответов.
 final class MarketClient {
     private let http = LimitedHTTP(requestTimeout: 30, resourceTimeout: 45, followsRedirects: true)
+
+    deinit {
+        http.shutdown()
+    }
     private let maxBytes = 8 * 1024 * 1024
     private let pageURL = URL(string: "https://vk.ru/market-39755887")!
     private let apiBaseURL = URL(string: "https://web.api.vk.ru/method/")!
@@ -133,6 +137,11 @@ final class MarketClient {
             ],
             maxBytes: maxBytes
         )
+        // Ошибку сервера нельзя выдавать за пустой каталог: иначе экран
+        // покажет «ничего нет» вместо причины.
+        guard (200..<300).contains(response.http.statusCode) else {
+            throw CabinetFailure(message: "Каталог услуг временно недоступен")
+        }
         return decodeBody(response.data, response: response.http)
     }
 

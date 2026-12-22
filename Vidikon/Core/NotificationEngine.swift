@@ -81,7 +81,9 @@ func pluralRecords(_ count: Int) -> String {
 func paymentKey(_ payment: Payment) -> String? {
     let id = payment.paymentId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     if !id.isEmpty { return "id:\(id)" }
-    return [payment.date ?? "", payment.amount ?? "", payment.status ?? ""].joined(separator: "|")
+    // Без номера статус тоже не включаем: он меняется у той же записи
+    // и давал бы повторное уведомление о том же платеже.
+    return [payment.date ?? "", payment.amount ?? ""].joined(separator: "|")
 }
 
 /**
@@ -191,7 +193,9 @@ func observePayments(_ payments: [Payment], _ observation: PaymentObservation) -
 func mergePaymentKeys(_ known: [String], _ seen: Set<String>) -> Set<String> {
     var merged: [String] = []
     var used = Set<String>()
-    for key in known + Array(seen) where used.insert(key).inserted {
+    // known идёт в порядке истории (свежие первыми), остаток — по сортировке:
+    // порядок Set случаен, и от него зависело, какие ключи выживут при лимите.
+    for key in known + seen.sorted() where used.insert(key).inserted {
         merged.append(key)
         if merged.count == SyncSchedule.maxPaymentKeys { break }
     }
@@ -565,7 +569,9 @@ final class NotificationEngine {
             balanceNotifiedCycle: nil
         )
         if decision.checkNews {
-            if let posts = try? await VkClient().latestPosts() {
+            // Пустой разбор не считаем проверкой: иначе сбойный ответ VK
+            // откладывал бы новости на полный интервал.
+            if let posts = try? await VkClient().latestPosts(), !posts.isEmpty {
                 publishNews(posts)
             }
         }

@@ -21,7 +21,10 @@ struct MarketRemoteImage: View {
         .accessibilityLabel(title)
         .task(id: urlString) {
             image = nil
-            image = await RemoteImageCache.load(urlString)
+            let loaded = await RemoteImageCache.load(urlString)
+            // Смена товара отменяет задачу: старый ответ не должен
+            // перезаписать картинку нового.
+            if !Task.isCancelled { image = loaded }
         }
     }
 }

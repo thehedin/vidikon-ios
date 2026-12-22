@@ -9,6 +9,11 @@ final class VkClient {
     // ссылки resolveVkLink ведёт вручную — linkHTTP остаётся без редиректов.
     private let pageHTTP = LimitedHTTP(requestTimeout: 30, resourceTimeout: 45, followsRedirects: true)
     private let linkHTTP = LimitedHTTP(requestTimeout: 5, resourceTimeout: 15)
+
+    deinit {
+        pageHTTP.shutdown()
+        linkHTTP.shutdown()
+    }
     private let maxBytes = 8 * 1024 * 1024
     private let pageURL = URL(string: "https://vk.com/vidikontv?w=wall")!
     private let userAgent =
