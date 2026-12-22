@@ -2,12 +2,24 @@ import Combine
 import Foundation
 import LocalAuthentication
 
-/// Замок только на холодном старте: уход в фон не запирает снова и не считает неудачи.
+/// Замок только на текущий сеанс: вход в фон не запирает снова и не сбивает неудачу.
 final class AppLock: ObservableObject {
     @Published private(set) var isLocked: Bool
 
+    /// Блокируем при старте, если защита была включена в настройках или если
+    /// настройки не удалось прочитать: безопаснее показать экран блокировки,
+    /// чем пропустить в кабинет с неизвестным состоянием PIN.
     init(pinEnabled: Bool) {
         isLocked = pinEnabled
+    }
+
+    /// Вызывается, когда настройки PIN стали доступны после старта.
+    /// Если защита включена, а мы уже открыли экран (ошибка чтения при init),
+    /// запираем. Разблокированное состояние намеренно не трогаем.
+    func lockIfNeeded(pinEnabled: Bool) {
+        if pinEnabled {
+            isLocked = true
+        }
     }
 
     func unlock() {

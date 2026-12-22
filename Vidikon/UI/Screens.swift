@@ -1,6 +1,7 @@
 import LocalAuthentication
 import UIKit
 import SwiftUI
+import UIKit
 
 enum VidikonPalette {
     // Фирменная схема: синий Видикон #00A0E0, светло-серый фон и белые
@@ -314,7 +315,7 @@ struct LoginView: View {
                     .padding(.top, 26)
                     .padding(.bottom, 42)
                 }
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 24, bottomTrailingRadius: 24))
+                .clipShape(BottomRoundedRect(radius: 24))
                 .overlay(alignment: .topLeading) {
                     if let onBack {
                         Button(action: onBack) {
@@ -493,5 +494,19 @@ extension String {
     var nilIfBlank: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// Замена UnevenRoundedRectangle для iOS 16 (скруглены только нижние углы).
+struct BottomRoundedRect: Shape {
+    var radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let bezier = UIBezierPath(
+            roundedRect: rect,
+            byRoundingCorners: [.bottomLeft, .bottomRight],
+            cornerRadii: CGSize(width: radius, height: radius)
+        )
+        return Path(bezier.cgPath)
     }
 }

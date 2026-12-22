@@ -18,16 +18,25 @@ struct StoredCookie: Equatable {
     var expires: Date?
     var secure: Bool
 
-    var key: String { "\(name)\u{0}\(domain.lowercased())\u{0}\(path)" }
+    var key: String { "\(name)\u{0}\(normalizedDomain)\u{0}\(normalizedPath)" }
+
+    var normalizedDomain: String {
+        let lower = domain.lowercased()
+        return lower.hasPrefix(".") ? String(lower.dropFirst()) : lower
+    }
+
+    var normalizedPath: String {
+        path.isEmpty ? "/" : path
+    }
 
     func matches(url: URL, now: Date) -> Bool {
         guard let host = url.host?.lowercased(), !host.isEmpty else { return false }
         if secure && url.scheme?.lowercased() != "https" { return false }
         if let expires, expires <= now { return false }
-        let cookieDomain = domain.lowercased()
+        let cookieDomain = normalizedDomain
         let hostMatches = host == cookieDomain || host.hasSuffix("." + cookieDomain)
         if !hostMatches { return false }
-        let cookiePath = path.isEmpty ? "/" : path
+        let cookiePath = normalizedPath
         let requestPath = url.path.isEmpty ? "/" : url.path
         if cookiePath == "/" { return true }
         if requestPath == cookiePath { return true }
@@ -79,20 +88,69 @@ final class MemoryCookieJar {
 
 func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
     var headers: [String: String] = [:]
+    var setCookieValues: [String] = []
     for (key, value) in response.allHeaderFields {
         guard let name = key as? String, let text = value as? String else { continue }
-        headers[name] = text
+        if name.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
+            setCookieValues.append(contentsOf: splitSetCookieHeader(text))
+        } else {
+            headers[name] = text
+        }
     }
-    return HTTPCookie.cookies(withResponseHeaderFields: headers, for: url).map { cookie in
-        StoredCookie(
+    let fallbackHost = url.host?.lowercased() ?? ""
+    let parsed = setCookieValues.flatMap { value -> [HTTPCookie] in
+        var one = headers
+        one["Set-Cookie"] = value
+        return HTTPCookie.cookies(withResponseHeaderFields: one, for: url)
+    }
+    return parsed.map { cookie in
+        let rawDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
+        let domain = rawDomain.isEmpty ? fallbackHost : rawDomain
+        return StoredCookie(
             name: cookie.name,
             value: cookie.value,
-            domain: cookie.domain,
-            path: cookie.path,
+            domain: domain,
+            path: cookie.path.isEmpty ? "/" : cookie.path,
             expires: cookie.expiresDate,
             secure: cookie.isSecure
         )
     }
+}
+
+/// URLSession склеивает несколько Set-Cookie запятой; делим аккуратно, не ломая Expires.
+func splitSetCookieHeader(_ value: String) -> [String] {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return [] }
+    if !trimmed.contains(",") { return [trimmed] }
+    var parts: [String] = []
+    var start = trimmed.startIndex
+    var index = trimmed.startIndex
+    var inExpires = false
+    let lower = trimmed.lowercased()
+    while index < trimmed.endIndex {
+        if lower[index...].hasPrefix("expires=") { inExpires = true }
+        if trimmed[index] == "," {
+            if inExpires {
+                // Запятая внутри Expires=Wed, 21 Oct 2015... — не разделитель cookie.
+                inExpires = false
+            } else {
+                let next = trimmed[trimmed.index(after: index)...].drop(while: { $0 == " " })
+                // Начало следующей cookie выглядит как «имя=значение».
+                if let eq = next.firstIndex(of: "="), eq != next.startIndex {
+                    let name = next[..<eq]
+                    if !name.isEmpty && !name.contains(" ") {
+                        let piece = String(trimmed[start..<index]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !piece.isEmpty { parts.append(piece) }
+                        start = trimmed.index(after: index)
+                    }
+                }
+            }
+        }
+        index = trimmed.index(after: index)
+    }
+    let tail = String(trimmed[start...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    if !tail.isEmpty { parts.append(tail) }
+    return parts.isEmpty ? [trimmed] : parts
 }
 
 func formBody(_ fields: [(String, String)]) -> Data {
