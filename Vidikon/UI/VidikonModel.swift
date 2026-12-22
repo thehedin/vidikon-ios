@@ -260,6 +260,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var initialized = false
     /** Опрос зачисления, пока открыт экран результата оплаты. */
     private var resultPollJob: Task<Void, Never>?
+    /// Поколение опроса: завершающийся старый Task не обнуляет ссылку нового.
+    private var creditPollGeneration = 0
     /** Экран результата уже закрывали в этом процессе: не показывать снова. */
     private var resultDismissed = false
 
@@ -699,7 +701,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let generation = nextOp()
         Task {
             do {
-                let url = try await read { try await $0.submitPayment(sum: sum, email: email) }
+                let url = try await read(retryOnExpiry: false) { try await $0.submitPayment(sum: sum, email: email) }
                 guard self.opEpoch == generation else { return }
                 // Шлюз принят заявку: фиксируем её до зачисления и открываем
                 // нативное окно оплаты вместо системного браузера.
@@ -811,10 +813,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             do {
                 let payments = try await read { try await $0.paymentHistory() }
                 VidikonLocks.notifications.withLock {
+                    // Пока шёл запрос, заявку могли закрыть (опрос): не
+                    // публикуем по ней устаревший «не зачислено».
+                    guard opEpoch == generation, store.pendingPaymentStartedAt == startedAt else { return }
                     let match = matchPendingPayment(
                         payments: payments,
                         seenKeys: store.seenPaymentKeys,
-                        startedAt: startedAt
+                        startedAt: startedAt,
+                        expectedSum: attemptSum
                     )
                     if let match {
                         credited = match
@@ -864,6 +870,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      */
     private func startCreditPolling(startedAt: Int64, profileId: String) {
         resultPollJob?.cancel()
+        creditPollGeneration += 1
+        let pollGeneration = creditPollGeneration
         let store = NotificationStateStore(profileId: profileId)
         let profile = state.activeProfile
         resultPollJob = Task {
@@ -871,14 +879,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             while !Task.isCancelled, state.paymentResult != nil {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
                 if Task.isCancelled || state.paymentResult == nil { break }
+                // Новый опрос уже запущен, абонента сменили или заявка
+                // просрочена: этот цикл больше не про неё.
+                if pollGeneration != creditPollGeneration { break }
+                if (state.activeProfileId ?? legacyProfileId) != profileId { break }
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                if now - startedAt >= paymentPendingTtlMs { break }
                 do {
                     let payments = try await read { try await $0.paymentHistory() }
                     var credited: Payment? = nil
                     VidikonLocks.notifications.withLock {
+                        guard store.pendingPaymentStartedAt == startedAt else { return }
                         let match = matchPendingPayment(
                             payments: payments,
                             seenKeys: store.seenPaymentKeys,
-                            startedAt: startedAt
+                            startedAt: startedAt,
+                            expectedSum: store.pendingPaymentSum
                         )
                         if let match {
                             credited = match
@@ -916,7 +932,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     // Одиночный сбой сети — следующий тик повторит.
                 }
             }
-            resultPollJob = nil
+            // Только свой Task: иначе завершение старого опроса обнулило бы
+            // ссылку на уже запущенный новый.
+            if pollGeneration == creditPollGeneration { resultPollJob = nil }
         }
     }
 
@@ -943,10 +961,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 let payments = try await read { try await $0.paymentHistory() }
                 var credited: Payment? = nil
                 VidikonLocks.notifications.withLock {
+                    guard store.pendingPaymentStartedAt == startedAt else { return }
                     let match = matchPendingPayment(
                         payments: payments,
                         seenKeys: store.seenPaymentKeys,
-                        startedAt: startedAt
+                        startedAt: startedAt,
+                        expectedSum: store.pendingPaymentSum
                     )
                     if let match {
                         credited = match
@@ -990,7 +1010,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let generation = nextOp()
         Task {
             do {
-                _ = try await read { try await $0.submitPromisedPayment(info: info, sum: sum) }
+                _ = try await read(retryOnExpiry: false) { try await $0.submitPromisedPayment(info: info, sum: sum) }
                 guard self.opEpoch == generation else { return }
                 state.paymentBusy = false
                 state.paymentMessage = promisedPaymentSuccessMessage
@@ -1129,7 +1149,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let generation = nextOp()
         Task {
             do {
-                let result = try await read {
+                let result = try await read(retryOnExpiry: false) {
                     try await $0.submitVoluntaryBlock(form: form, startDate: start, endDate: end, duration: days)
                 }
                 guard self.opEpoch == generation else { return }
@@ -1163,7 +1183,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let generation = nextOp()
         Task {
             do {
-                let result = try await read { try await $0.confirmVoluntaryBlock(preview) }
+                let result = try await read(retryOnExpiry: false) { try await $0.confirmVoluntaryBlock(preview) }
                 guard self.opEpoch == generation else { return }
                 state.voluntaryBusy = false
                 state.voluntaryPreview = nil
@@ -1296,7 +1316,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let generation = nextOp()
         Task {
             do {
-                let message = try await read { try await $0.submitTariffChange(vgid: info.vgid, tarid: info.tarid, date: date) }
+                let message = try await read(retryOnExpiry: false) { try await $0.submitTariffChange(vgid: info.vgid, tarid: info.tarid, date: date) }
                 guard self.opEpoch == generation else { return }
                 // Успех: закрываем подэкран, сообщение показывает вкладка «Услуги».
                 state.tariffChangeBusy = false
@@ -1679,8 +1699,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     func wipeAll(success: String? = nil) {
         if state.loading && state.wipePending { return }
-        let outcome = WipeService().wipe()
+        // Инвалидируем все in-flight задачи до начала очистки: иначе доработавшая
+        // проверка поколения успеет записать профиль поверх wipe.
         bump()
+        let outcome = WipeService().wipe()
         vkTask?.cancel()
         client.clearSession()
         client = CabinetClient()
@@ -1983,8 +2005,15 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
     }
 
-    private func read<T>(_ block: (CabinetClient) async throws -> T) async throws -> T {
+    /// [retryOnExpiry] false для неидемпотентных POST: после тихого повторного
+    /// входа действие не повторяем автоматически (первый запрос мог дойти до
+    /// кабинета), а сообщаем, что сессия восстановлена и действие нужно повторить.
+    private func read<T>(
+        retryOnExpiry: Bool = true,
+        _ block: (CabinetClient) async throws -> T
+    ) async throws -> T {
         let active = client
+        let generation = self.generation
         do {
             return try await block(active)
         } catch is SessionExpiredError {
@@ -2001,6 +2030,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     self.state.passwordChangeForm = form
                 }
                 return outcome
+            }
+            // Пока шёл повторный вход, сессию могли сменить или стереть:
+            // повторять запрос в ней уже нельзя. Обычная ошибка (не
+            // CancellationError), чтобы экран снял busy и показал сообщение.
+            if self.generation != generation || !retryOnExpiry {
+                throw CabinetFailure(message: "Сессия восстановлена. Повторите действие.")
             }
             return try await block(active)
         }

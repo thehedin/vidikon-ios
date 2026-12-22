@@ -858,8 +858,15 @@ struct PinSettingsView: View {
             Task {
                 // PBKDF2 на 120 000 итераций не должен подвешивать UI.
                 let ok = await Task.detached { PinStore().verify(pin: code) }.value
+                let wait = await Task.detached { PinStore().lockoutRemaining() }.value
                 busy = false
-                if ok { onAuthenticated(item) } else { error = "Неверный PIN-код" }
+                if ok {
+                    onAuthenticated(item)
+                } else if wait > 0 {
+                    error = "Слишком много попыток. Повторите через \(Int(wait.rounded(.up))) с"
+                } else {
+                    error = "Неверный PIN-код"
+                }
             }
         case .wipe:
             dialog = nil

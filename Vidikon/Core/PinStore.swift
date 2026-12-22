@@ -8,6 +8,11 @@ final class PinStore {
     private let keyLength = 32
     private let saltLength = 16
 
+    /// Общий на процесс счётчик ошибок: PinStore создаётся заново на каждую
+    /// проверку, а пауза должна переживать эти экземпляры. Доступ под VidikonLocks.pin.
+    private static var failedAttempts = 0
+    private static var blockedUntil = Date.distantPast
+
     func settings() -> SecuritySettings {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
@@ -21,7 +26,9 @@ final class PinStore {
         guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else {
             return SecuritySettings(corrupted: true)
         }
-        let hasPin = !record.salt.isEmpty && !record.hash.isEmpty
+        // Непустая, но не декодируемая запись = тот же самозамок без входа.
+        let hasPin = Data(base64Encoded: record.salt)?.isEmpty == false &&
+            Data(base64Encoded: record.hash)?.isEmpty == false
         if record.enabled && !hasPin { return SecuritySettings(corrupted: true) }
         return SecuritySettings(
             enabled: record.enabled,
@@ -44,12 +51,44 @@ final class PinStore {
         }
         let record = PinRecord(enabled: false, kdf: "PBKDF2WithHmacSHA256", salt: "", hash: "", biometric: false)
         guard let data = try? JSONEncoder().encode(record) else { return false }
-        return KeychainStore.write(service: Self.service, account: account, data: data)
+        let saved = KeychainStore.write(service: Self.service, account: account, data: data)
+        if saved { resetAttemptsLocked() }
+        return saved
     }
 
     func verify(pin: String) -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
+        // После серии ошибок проверку приостанавливаем: 4 цифры слишком легко
+        // перебрать, а PBKDF2 не запускаем вовсе, пока действует пауза.
+        if Date() < Self.blockedUntil { return false }
+        let ok = verifyLocked(pin: pin)
+        if ok {
+            Self.failedAttempts = 0
+            Self.blockedUntil = .distantPast
+        } else {
+            Self.failedAttempts += 1
+            let delay: TimeInterval
+            switch Self.failedAttempts {
+            case ..<5: delay = 0
+            case ..<10: delay = 30
+            case ..<15: delay = 120
+            case ..<20: delay = 600
+            default: delay = 1800
+            }
+            if delay > 0 { Self.blockedUntil = Date().addingTimeInterval(delay) }
+        }
+        return ok
+    }
+
+    /// Остаток паузы после серии неверных PIN, секунды.
+    func lockoutRemaining() -> TimeInterval {
+        VidikonLocks.pin.lock()
+        defer { VidikonLocks.pin.unlock() }
+        return max(0, Self.blockedUntil.timeIntervalSinceNow)
+    }
+
+    private func verifyLocked(pin: String) -> Bool {
         let data: Data
         switch KeychainStore.readDetailed(service: Self.service, account: account) {
         case .found(let found): data = found
@@ -57,7 +96,8 @@ final class PinStore {
         }
         guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else { return false }
         if record.salt.isEmpty || record.hash.isEmpty {
-            return !record.enabled
+            // Пустая запись ничего не подтверждает, даже если PIN «выключен».
+            return false
         }
         guard record.kdf == "PBKDF2WithHmacSHA256",
               let salt = Data(base64Encoded: record.salt),
@@ -84,7 +124,15 @@ final class PinStore {
     func clear() -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        return KeychainStore.delete(service: Self.service, account: account)
+        let deleted = KeychainStore.delete(service: Self.service, account: account)
+        if deleted { resetAttemptsLocked() }
+        return deleted
+    }
+
+    /// Новый PIN или снятие защиты сбрасывают паузу после серии ошибок.
+    private func resetAttemptsLocked() {
+        Self.failedAttempts = 0
+        Self.blockedUntil = .distantPast
     }
 
     static func isValidPin(_ pin: String) -> Bool {
@@ -116,7 +164,9 @@ final class PinStore {
             biometric: biometric
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
-        return KeychainStore.write(service: Self.service, account: account, data: data)
+        let saved = KeychainStore.write(service: Self.service, account: account, data: data)
+        if saved { resetAttemptsLocked() }
+        return saved
     }
 
     private func hash(pin: String, salt: Data) -> Data? {

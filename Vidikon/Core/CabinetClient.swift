@@ -8,11 +8,28 @@ final class CabinetClient {
     private var pendingChanges: [String: PendingChange] = [:]
     private var cachedDashboard: Dashboard?
     private var agreementId: String?
+    /// Последний логин этой сессии: нужен форме обязательной смены пароля.
+    private var lastLogin = ""
 
     func login(login: String, password: String) async throws -> LoginResult {
-        clearSession()
-        let start = try await fetch("/")
-        guard let csrf = csrfFrom(start.html) else {
+        stateLock.withLock { lastLogin = login }
+        // Cookie старой сессии не стираем заранее: при сетевом сбое повторный
+        // вход не должен оставить живую сессию без cookie. Кэш кабинета от
+        // прежней сессии недействителен в любом случае.
+        stateLock.withLock {
+            cachedDashboard = nil
+            agreementId = nil
+        }
+        var start = try await fetch("/")
+        var csrf = csrfFrom(start.html)
+        if csrf == nil {
+            // Форма входа не найдена (возможно, старая сессия ещё жива и
+            // отдаёт кабинет без CSRF формы): просим страницу входа заново.
+            clearSession()
+            start = try await fetch("/")
+            csrf = csrfFrom(start.html)
+        }
+        guard let csrf else {
             return .failure(message: "Не удалось получить CSRF-токен кабинета")
         }
         if hasCaptcha(start.html) {
@@ -29,6 +46,10 @@ final class CabinetClient {
             referer: CabinetEndpoint.baseURL + "/"
         )
         if looksLikeLogin(response) {
+            // Капча после POST — не неверный пароль: честно объясняем причину.
+            if hasCaptcha(response.html) {
+                return .failure(message: "Кабинет запросил капчу — откройте сайт в браузере")
+            }
             return .failure(message: messageFrom(response.html) ?? "Неверный логин или пароль")
         }
         if looksLikePasswordChange(response) {
@@ -230,10 +251,10 @@ final class CabinetClient {
     func payments(from: String? = nil, to: String? = nil) async throws -> PaymentsResponse {
         let history = try await fetch(historyURL("/api.php?r=payment/history", from: from, to: to))
         if looksLikeLogin(history) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(history)
+        try await ensureNotPasswordChange(history)
         let promised = try await fetch(historyURL("/api.php?r=payment/promisedhistory", from: from, to: to))
         if looksLikeLogin(promised) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(promised)
+        try await ensureNotPasswordChange(promised)
         let items = parsePayments(history.html)
         let promisedItems = parsePayments(promised.html)
         if items.isEmpty, let message = errorText(history.html) {
@@ -252,7 +273,7 @@ final class CabinetClient {
     func paymentHistory() async throws -> [Payment] {
         let history = try await fetch("/api.php?r=payment/history")
         if looksLikeLogin(history) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(history)
+        try await ensureNotPasswordChange(history)
         let items = parsePayments(history.html)
         if items.isEmpty, let message = errorText(history.html) {
             throw CabinetFailure(message: message)
@@ -263,7 +284,7 @@ final class CabinetClient {
     func paymentForm() async throws -> PaymentFormInfo {
         let page = try await fetch("/api.php?r=payment/pay")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         if let form = parsePaymentForm(page.html) { return form }
         throw CabinetFailure(message: errorText(page.html) ?? "Не удалось загрузить форму оплаты")
     }
@@ -279,7 +300,7 @@ final class CabinetClient {
         )
         let page = try await fetch(url.absoluteString)
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         if let info = parsePromisedInfo(page.html) { return info }
         throw CabinetFailure(message: promisedErrorMessage(page.html))
     }
@@ -311,10 +332,13 @@ final class CabinetClient {
             gateway: true
         )
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
+        if let finalURL = URL(string: page.url), finalURL.scheme?.lowercased() == "http" {
+            // Ввод карты допустим только на HTTPS: http-страницу шлюза не открываем.
+            throw CabinetFailure(message: "Платёжный шлюз открыт по незащищённому адресу")
+        }
         if let finalURL = URL(string: page.url),
-           let scheme = finalURL.scheme?.lowercased(),
-           scheme == "http" || scheme == "https",
+           finalURL.scheme?.lowercased() == "https",
            finalURL.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
             stateLock.withLock {
                             cachedDashboard = nil
@@ -347,7 +371,7 @@ final class CabinetClient {
             referer: CabinetEndpoint.baseURL + "/api.php?r=payment/promised"
         )
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         if promisedPaymentSucceeded(page.html, url: page.url) {
             stateLock.withLock {
                             cachedDashboard = nil
@@ -363,7 +387,7 @@ final class CabinetClient {
     func tariffChangeAccounts() async throws -> [TariffChangeAccount] {
         let page = try await fetch("/api.php?r=internet/tariffChanging&step=1")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let accounts = parseTariffChangeAccounts(page.html)
         guard !accounts.isEmpty else {
             throw CabinetFailure(message: "Смена тарифа недоступна для этого аккаунта")
@@ -375,7 +399,7 @@ final class CabinetClient {
     func tariffOptions(vgid: String) async throws -> [TariffOption] {
         let page = try await fetch("/api.php?r=internet/tariffChanging&step=2&params%5B2%5D%5Bvgid%5D=\(vgid)")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let options = parseTariffOptions(page.html)
         guard !options.isEmpty else {
             throw CabinetFailure(message: "Тарифы, доступные для смены, не найдены")
@@ -388,7 +412,7 @@ final class CabinetClient {
         let path = "/api.php?r=internet/tariffChanging&step=3&params%5B2%5D%5Bvgid%5D=\(vgid)&params%5B3%5D%5Btarid%5D=\(tarid)"
         let page = try await fetch(path)
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         guard let info = parseTariffChangeInfo(page.html) else {
             throw CabinetFailure(message: "Не удалось разобрать форму смены тарифа")
         }
@@ -412,7 +436,7 @@ final class CabinetClient {
             referer: CabinetEndpoint.baseURL + path
         )
         if looksLikeLogin(response) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(response)
+        try await ensureNotPasswordChange(response)
         // Форма смены всё ещё на странице — кабинет вернул ошибку.
         if response.html.contains("changeTarBtn") {
             throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
@@ -423,7 +447,7 @@ final class CabinetClient {
     func profile() async throws -> ProfileInfo {
         let page = try await fetch("/api.php?r=profile/index")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let info = parseProfile(page.html)
         if info.fio == nil && info.phone == nil && info.address == nil && info.addressDetail == nil {
             throw CabinetFailure(message: errorText(page.html) ?? "Кабинет вернул пустую страницу профиля")
@@ -442,7 +466,7 @@ final class CabinetClient {
         )
         var page = try await fetch(base.absoluteString)
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let selected = Soup.parse(page.html)?.first("#params_1_vgid")?.attrText("value")
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if selected.isEmpty || selected == "0" {
@@ -463,7 +487,7 @@ final class CabinetClient {
             }
             page = try await fetch(next.absoluteString)
             if looksLikeLogin(page) { throw SessionExpiredError() }
-            try ensureNotPasswordChange(page)
+            try await ensureNotPasswordChange(page)
         }
         if let form = parseVoluntaryBlockForm(page.html) { return form }
         throw CabinetFailure(message: "Добровольная блокировка недоступна для этого аккаунта")
@@ -506,7 +530,7 @@ final class CabinetClient {
             referer: referer.absoluteString
         )
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         if let preview = parseVoluntaryBlockPreview(page.html) {
             return .needConfirm(preview)
         }
@@ -551,7 +575,7 @@ final class CabinetClient {
             referer: CabinetEndpoint.baseURL + "/api.php?r=invoice/voluntary"
         )
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         if parseVoluntaryBlockPreview(page.html) != nil {
             return .failure(message: "Подтверждение не было принято кабинетом")
         }
@@ -633,7 +657,7 @@ final class CabinetClient {
         if let cached { return cached }
         let page = try await fetch("/api.php?r=account/index")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let agrmid = parseAccountMeta(page.html).agrmid
         stateLock.withLock {
                     agreementId = agrmid
@@ -647,7 +671,7 @@ final class CabinetClient {
     private func loadDashboard() async throws -> Dashboard {
         let page = try await fetch("/api.php?r=account/index")
         if looksLikeLogin(page) { throw SessionExpiredError() }
-        try ensureNotPasswordChange(page)
+        try await ensureNotPasswordChange(page)
         let dashboard = try await buildDashboard(page.html)
         if dashboard.balance.balance == nil && dashboard.accounts.isEmpty {
             throw CabinetFailure(message: "Кабинет вернул неожиданную страницу")
@@ -674,7 +698,7 @@ final class CabinetClient {
                 ajax: true
             )
             if looksLikeLogin(grid) { throw SessionExpiredError() }
-            try ensureNotPasswordChange(grid)
+            try await ensureNotPasswordChange(grid)
             accounts = try parseVgroups(grid.html)
         } else {
             accounts = []
@@ -793,10 +817,29 @@ final class CabinetClient {
         }
     }
 
-    private func ensureNotPasswordChange(_ page: CabinetPage) throws {
-        if looksLikePasswordChange(page) {
-            throw PasswordChangeRequiredError(pendingToken: "", form: nil)
+    private func ensureNotPasswordChange(_ page: CabinetPage) async throws {
+        guard looksLikePasswordChange(page) else { return }
+        // Отдаём экрану реальную форму и токен: иначе обязательная смена
+        // пароля посреди сессии была бы мёртвым экраном без полей.
+        let csrf = csrfFrom(page.html)
+        let login = stateLock.withLock { lastLogin }
+        let form = parsePasswordForm(page.html, login: login, fallbackCsrf: csrf)?.0
+            ?? fallbackPasswordForm(login: login, csrf: csrf)?.0
+        guard let form else {
+            throw CabinetFailure(message: "Не удалось разобрать форму смены пароля")
         }
+        let token = UUID().uuidString
+        stateLock.withLock {
+            pendingChanges[token] = PendingChange(
+                login: login,
+                action: form.action,
+                csrf: form.csrf,
+                r: form.r,
+                submitName: form.submitName,
+                submitValue: form.submitValue
+            )
+        }
+        throw PasswordChangeRequiredError(pendingToken: token, form: form)
     }
 
     private func historyURL(_ path: String, from: String?, to: String?) -> String {
