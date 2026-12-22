@@ -450,21 +450,23 @@ final class CabinetClient {
     }
 
     /** POST step=4: планирует смену тарифа на выбранную дату. */
+    /// Планирует смену тарифа на выбранную дату. Сайт отправляет эту форму
+    /// GET-ом (у формы нет method, только поля), без CSRF: повторяем точный
+    /// запрос браузера, а не POST с телом.
     func submitTariffChange(vgid: String, tarid: String, date: String) async throws -> String {
-        let path = "/api.php?r=internet/tariffChanging&step=3&params%5B2%5D%5Bvgid%5D=\(vgid)&params%5B3%5D%5Btarid%5D=\(tarid)"
-        let response = try await submit(
-            path,
-            fields: [
-                ("language", "ru"),
-                ("step", "4"),
-                ("params[2][vgid]", vgid),
-                ("params[3][tarid]", tarid),
-                ("r", "internet/tariffChanging"),
-                ("params[4][changetime]", date),
-                ("yt0", "Сменить"),
-            ],
-            referer: CabinetEndpoint.baseURL + path
-        )
+        var components = URLComponents(string: CabinetEndpoint.baseURL + "/api.php")
+        components?.queryItems = [
+            URLQueryItem(name: "params[4][changetime]", value: date),
+            URLQueryItem(name: "yt0", value: "Сменить"),
+            URLQueryItem(name: "step", value: "4"),
+            URLQueryItem(name: "params[2][vgid]", value: vgid),
+            URLQueryItem(name: "params[3][tarid]", value: tarid),
+            URLQueryItem(name: "r", value: "internet/tariffChanging"),
+        ]
+        guard let url = components?.url else {
+            throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
+        }
+        let response = try await fetch(url.absoluteString)
         if looksLikeLogin(response) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(response)
         // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
