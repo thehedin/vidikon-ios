@@ -52,7 +52,9 @@ struct VidikonRoot: View {
                 // при ручном входе, брендовый сплэш при автовходе —
                 // круг-приветствие раскрывается прямо поверх него.
                 ZStack {
-                    if model.state.autoLoggingIn {
+                    // Фон выбирается по источнику входа: autoLoggingIn к этому
+                    // моменту уже погашен, поэтому отдельный флаг.
+                    if model.greetingFromAutoLogin {
                         SplashView()
                     } else {
                         LoginView()
