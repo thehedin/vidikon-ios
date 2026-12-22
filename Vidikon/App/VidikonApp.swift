@@ -29,7 +29,11 @@ struct VidikonApp: App {
         // доступен и защита включена — дозащищаем экран.
         if settings.corrupted {
             let refreshed = PinStore().settings()
-            lock.sync(pinEnabled: refreshed.enabled && refreshed.hasPin && !refreshed.corrupted)
+            // Если и повторное чтение не удалось, остаёмся запертыми:
+            // «не прочитали» не значит «защиты нет».
+            if !refreshed.corrupted {
+                lock.sync(pinEnabled: refreshed.enabled && refreshed.hasPin)
+            }
         }
         // Делегат нужен до первого показа уведомлений: willPresent (баннер
         // в foreground) и didReceive (deep-link: вкладка + абонент).

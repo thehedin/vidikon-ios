@@ -596,10 +596,17 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
                 return
-            } catch is PasswordChangeRequiredError {
+            } catch let required as PasswordChangeRequiredError {
                 guard self.generation == generation else { return }
                 state.loading = false
-                state.pendingToken = state.pendingToken ?? "required"
+                // Реальный токен из ошибки нужен экрану смены пароля: с
+                // заглушкой «required» он не нашёл бы pendingChanges.
+                state.pendingToken = required.pendingToken.isEmpty
+                    ? (state.pendingToken ?? "required")
+                    : required.pendingToken
+                if let form = required.form {
+                    state.passwordChangeForm = form
+                }
                 state.message = "Кабинет требует смены пароля перед входом"
             } catch {
                 guard self.generation == generation else { return }
@@ -1830,6 +1837,36 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.tariffChangeBusy = false
         state.tariffChangeMessage = nil
         state.tariffChangeMessageSuccess = false
+        // Формы, каталог и итог оплаты относятся к абоненту: экраны
+        // перезагружают только пустые формы, поэтому старые данные прошлого
+        // профиля нужно убрать здесь же.
+        state.paymentForm = nil
+        state.paymentSuggestedSum = nil
+        state.paymentGatewayUrl = nil
+        state.paymentResult = nil
+        state.paymentBusy = false
+        state.paymentMessage = nil
+        state.paymentMessageSuccess = false
+        state.promisedInfo = nil
+        state.voluntaryForm = nil
+        state.voluntaryPreview = nil
+        state.voluntaryBusy = false
+        state.voluntaryMessage = nil
+        state.voluntaryCompleted = false
+        state.marketAlbums = []
+        state.marketAlbumsBusy = false
+        state.marketAlbumsMessage = nil
+        state.marketAlbumID = nil
+        state.marketAlbumTitle = nil
+        state.marketProducts = []
+        state.marketProductsBusy = false
+        state.marketProductsMessage = nil
+        state.marketProduct = nil
+        state.marketFromTariff = false
+        state.passwordChangeForm = nil
+        state.passwordChangeMessage = nil
+        state.passwordChangeBusy = false
+        subScreen = nil
         let result: LoginResult
         do {
             result = try await next.login(login: target.login, password: target.password)
@@ -1908,6 +1945,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // выставляем синхронно с токеном (см. greetingActive).
         let hadNoSession = state.token == nil
         state.loading = false
+        // Флаг автовхода гасим при успехе: иначе deep-link ждёт его сброса
+        // до таймаута, а стартовый флоу считает вход незавершённым.
+        state.autoLoggingIn = false
         state.profileBusy = false
         state.token = token
         state.pendingToken = nil
