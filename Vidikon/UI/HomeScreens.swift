@@ -145,6 +145,10 @@ struct HomeView: View {
             }
         }
         .task {
+            #if DEBUG
+            // Демо-режим скриншотов: системный диалог не нужен.
+            if DemoMode.isEnabled { return }
+            #endif
             // Уведомления включены по умолчанию (как в Android-версии на
             // Android 12 и ниже): если системное разрешение ещё не спрашивали,
             // просим его при первом входе в кабинет.
@@ -552,6 +556,8 @@ struct BalanceCarousel: View {
             .onChange(of: pageIndex) { index in handlePageSelected(index) }
             .onChange(of: model.state.activeProfileId) { _ in alignWithActive() }
             .onChange(of: model.state.sessionBusy) { _ in alignWithActive() }
+            // Удаление профиля уменьшает число страниц: индекс мог выйти за границу.
+            .onChange(of: model.state.savedProfiles.count) { _ in alignWithActive() }
         }
     }
 
@@ -598,9 +604,13 @@ struct BalanceCarousel: View {
     /// Активный профиль мог смениться из списка, уведомления или из-за ошибки
     /// переключения — возвращаем карусель на фактически активную страницу.
     private func alignWithActive() {
-        guard !model.state.sessionBusy else { return }
         let profiles = model.state.savedProfiles
         guard !profiles.isEmpty else { return }
+        // Индекс мог остаться от удалённой страницы: клампим до любых проверок.
+        if pageIndex >= profiles.count {
+            pageIndex = profiles.count - 1
+        }
+        guard !model.state.sessionBusy else { return }
         let index = profiles.firstIndex { $0.id == model.state.activeProfileId }
             ?? min(pageIndex, profiles.count - 1)
         if index != pageIndex {

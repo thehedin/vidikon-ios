@@ -55,24 +55,53 @@ final class MarketClient {
 
     // --- API ---
 
-    /// Подборки каталога.
+    /// Размер страницы VK API и предел страниц: каталог не грузится вечно.
+    private static let pageSize = 100
+    private static let maxPages = 10
+
+    /// Подборки каталога. VK отдаёт их страницами: раньше всё сверх
+    /// двадцати подборок молча обрезалось.
     func albums() async throws -> [MarketAlbum] {
-        let body = try await callMethod("market.getAlbums", params: [
-            "owner_id": "-39755887",
-            "count": "20",
-        ])
-        return parseAlbums(body)
+        var result: [MarketAlbum] = []
+        var seen = Set<String>()
+        var offset = 0
+        for _ in 0..<Self.maxPages {
+            let body = try await callMethod("market.getAlbums", params: [
+                "owner_id": "-39755887",
+                "count": "\(Self.pageSize)",
+                "offset": "\(offset)",
+            ])
+            let page = parseAlbums(body)
+            for item in page where seen.insert(item.id).inserted {
+                result.append(item)
+            }
+            if page.count < Self.pageSize { break }
+            offset += Self.pageSize
+        }
+        return result
     }
 
-    /// Товары одной подборки.
+    /// Товары одной подборки (тоже постранично).
     func products(albumID: String) async throws -> [MarketProduct] {
-        let body = try await callMethod("market.get", params: [
-            "owner_id": "-39755887",
-            "album_id": albumID,
-            "count": "50",
-            "fields": "thumbs",
-        ])
-        return parseProducts(body)
+        var result: [MarketProduct] = []
+        var seen = Set<String>()
+        var offset = 0
+        for _ in 0..<Self.maxPages {
+            let body = try await callMethod("market.get", params: [
+                "owner_id": "-39755887",
+                "album_id": albumID,
+                "count": "\(Self.pageSize)",
+                "offset": "\(offset)",
+                "fields": "thumbs",
+            ])
+            let page = parseProducts(body)
+            for item in page where seen.insert(item.id).inserted {
+                result.append(item)
+            }
+            if page.count < Self.pageSize { break }
+            offset += Self.pageSize
+        }
+        return result
     }
 
     private func callMethod(_ method: String, params: [String: String]) async throws -> String {
