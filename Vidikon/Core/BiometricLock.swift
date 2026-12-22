@@ -22,6 +22,13 @@ final class AppLock: ObservableObject {
         }
     }
 
+    /// Привести состояние замка к актуальным настройкам (после восстановления
+    /// чтения Keychain): не оставить пользователя запертым без PIN и не
+    /// открыть кабинет, если PIN всё-таки включён.
+    func sync(pinEnabled: Bool) {
+        isLocked = pinEnabled
+    }
+
     func unlock() {
         isLocked = false
     }
