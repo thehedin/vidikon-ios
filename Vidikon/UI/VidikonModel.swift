@@ -506,8 +506,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.generation == generation else { return }
                 if case .success = continued {
                     let saved = profiles.state()
-                    applySuccess(login: loginName, password: password, result: continued, saved: saved)
-                    loadAll()
+                    if applySuccess(login: loginName, password: password, result: continued, saved: saved) {
+                        loadAll()
+                    } else {
+                        guard self.generation == generation else { return }
+                        state.loading = false
+                        state.message = "Не удалось сохранить профиль после входа"
+                    }
                     return
                 }
             } catch is CancellationError {
@@ -515,7 +520,41 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             } catch {
                 guard self.generation == generation else { return }
             }
-            login(loginName, password: password)
+            // Повторный логин выполняем здесь, не через login(), чтобы не
+            // упереться в guard state.loading.
+            do {
+                let result = try await client.login(login: loginName, password: password)
+                guard self.generation == generation else { return }
+                switch result {
+                case .success:
+                    let saved = profiles.state()
+                    if applySuccess(login: loginName, password: password, result: result, saved: saved) {
+                        loadAll()
+                    } else {
+                        state.loading = false
+                        state.message = "Не удалось сохранить профиль после входа"
+                    }
+                case .passwordChangeRequired(let token, let form):
+                    state.loading = false
+                    state.pendingToken = token
+                    state.passwordChangeForm = form
+                    state.sessionLogin = loginName
+                    state.sessionPassword = password
+                    state.message = "Требуется задать новый пароль"
+                case .failure(let message, _):
+                    state.loading = false
+                    state.message = message
+                }
+            } catch is CancellationError {
+                return
+            } catch is SessionExpiredError {
+                guard self.generation == generation else { return }
+                loseSession("Сессия истекла. Войдите в аккаунт снова.")
+            } catch {
+                guard self.generation == generation else { return }
+                state.loading = false
+                state.message = (error as? CabinetFailure)?.message ?? "Не удалось войти"
+            }
         }
     }
 
@@ -1503,6 +1542,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.marketProductsMessage = nil
         state.marketProduct = nil
         state.marketFromTariff = false
+        // Возврат на стартовый экран должен показать вкладки, а не пустой
+        // подэкран каталога.
+        subScreen = nil
     }
 
     /// Запуск переключения абонента. Возвращает false, если переключение
@@ -1578,6 +1620,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.profileMessage = "Дождитесь завершения текущей операции"
             return
         }
+        let previousActiveId = state.activeProfileId
+        let removedLogin = profiles.state().profiles.first(where: { $0.id == id })?.login
         state.profileBusy = true
         state.profileMessage = nil
         Task {
@@ -1599,7 +1643,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 wipeAll(success: "Профиль удалён")
                 return
             }
-            if state.sessionLogin != nil, next.active?.id != id, let active = next.active, state.token != nil, active.id == state.activeProfileId {
+            let removedActive = (id == previousActiveId)
+                || (state.token != nil && removedLogin.map { ProfileRules.normalizeLogin($0) == ProfileRules.normalizeLogin(state.sessionLogin ?? "") } == true)
+            if !removedActive, state.token != nil, let active = next.active, active.id == state.activeProfileId {
                 state.profileBusy = false
                 return
             }
@@ -1799,8 +1845,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
     }
 
-    private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) {
-        guard case .success(let token, let balance, let accounts) = result else { return }
+    @discardableResult
+    private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) -> Bool {
+        guard case .success(let token, let balance, let accounts) = result else { return false }
         // Приветствие — только при переходе «нет сессии → сессия»;
         // выставляем синхронно с токеном (см. greetingActive).
         let hadNoSession = state.token == nil
@@ -1823,6 +1870,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // только после рестарта приложения.
         startNews()
         greetingActive = hadNoSession
+        return true
     }
 
     private func loseSession(_ message: String?) {

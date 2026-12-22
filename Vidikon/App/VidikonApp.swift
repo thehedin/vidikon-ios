@@ -14,7 +14,10 @@ struct VidikonApp: App {
             _ = WipeService().recoverIfNeeded()
         }
         let settings = PinStore().settings()
-        lock = AppLock(pinEnabled: settings.enabled && settings.hasPin && !settings.corrupted)
+        // При ошибке чтения Keychain не показываем кабинет без замка: считаем,
+        // что защита может быть включена, и блокируем до уточнения.
+        let pinEnabledAtStart = settings.enabled && settings.hasPin && !settings.corrupted
+        lock = AppLock(pinEnabled: pinEnabledAtStart || settings.corrupted)
         engine = NotificationEngine()
         engine.registerBackgroundTasks()
         if !WipeState.isPending() {
@@ -22,6 +25,14 @@ struct VidikonApp: App {
         }
         model = VidikonModel()
         router = NotificationRouter(model: model)
+        // Если чтение настроек не удалось при старте, но потом Keychain стал
+        // доступен и защита включена — дозащищаем экран.
+        if settings.corrupted {
+            let refreshed = PinStore().settings()
+            if refreshed.enabled && refreshed.hasPin && !refreshed.corrupted {
+                lock.lockIfNeeded(pinEnabled: true)
+            }
+        }
         // Делегат нужен до первого показа уведомлений: willPresent (баннер
         // в foreground) и didReceive (deep-link: вкладка + абонент).
         UNUserNotificationCenter.current().delegate = router
