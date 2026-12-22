@@ -267,6 +267,11 @@ struct ConnectClient {
         if begetCookie {
             request.setValue("beget=begetok", forHTTPHeaderField: "Cookie")
         }
+        #if DEBUG
+        if let mocked = DemoMode.connectBody(url: Self.pageURL, body: nil) {
+            return mocked
+        }
+        #endif
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw ConnectError(message: "Сайт провайдера недоступен")
@@ -305,6 +310,11 @@ struct ConnectClient {
             body.append("--\(boundary)--\r\n".data(using: .utf8)!)
             request.httpBody = body
         }
+        #if DEBUG
+        if let mocked = DemoMode.connectBody(url: Self.ajaxURL, body: request.httpBody) {
+            return mocked
+        }
+        #endif
         let (data, _) = try await URLSession.shared.data(for: request)
         return String(data: data, encoding: .utf8) ?? ""
     }

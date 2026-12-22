@@ -34,6 +34,10 @@ struct VidikonApp: App {
                 .environmentObject(lock)
                 .environmentObject(model)
                 .task {
+                    #if DEBUG
+                    // Демо-режим скриншотов: системный диалог уведомлений не нужен.
+                    if DemoMode.isEnabled { return }
+                    #endif
                     // Разрешение на уведомления спрашиваем сразу при первой
                     // установке: пока статус notDetermined, диалог показывается
                     // ровно один раз, повторных просьб после отказа нет.

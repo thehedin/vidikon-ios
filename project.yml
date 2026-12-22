@@ -41,6 +41,20 @@ targets:
     scheme:
       testTargets:
         - VidikonTests
+        - VidikonUITests
+  VidikonUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: VidikonUITests
+    dependencies:
+      - target: Vidikon
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tv.vidikon.lk.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+        TEST_TARGET_NAME: Vidikon
   VidikonTests:
     type: bundle.unit-test
     platform: iOS
@@ -67,3 +81,4 @@ schemes:
     test:
       targets:
         - VidikonTests
+        - VidikonUITests

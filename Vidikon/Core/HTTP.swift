@@ -205,6 +205,11 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
+        #if DEBUG
+        if let mocked = DemoMode.httpResponse(url: url, method: method, body: body) {
+            return mocked
+        }
+        #endif
         return try await withCheckedThrowingContinuation { continuation in
             let task = session.dataTask(with: request)
             let state = State(maxBytes: maxBytes, url: url)
