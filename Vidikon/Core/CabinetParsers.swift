@@ -426,12 +426,13 @@ func parseProfile(_ html: String) -> ProfileInfo {
     }
     var values: [String: String] = [:]
     for row in doc.sel(".panel-form-table") {
-        guard let label = row.first(".panel-form-item-label")?.textValue()
+        // После снятия двоеточия остаётся пробел («ФИО :» → «ФИО »): без
+        // повторного trim подпись не совпала бы с искомой.
+        let label = row.first(".panel-form-item-label")?.textValue()
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: ":")),
-              !label.isEmpty,
-              let node = row.first(".panel-form-item-value")
-        else { continue }
+            .trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let label, !label.isEmpty, let node = row.first(".panel-form-item-value") else { continue }
         let raw = node.first("a")?.textValue()
             ?? node.first("strong")?.textValue()
             ?? node.textValue()

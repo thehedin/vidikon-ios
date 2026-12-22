@@ -9,7 +9,8 @@ enum RemoteImageCache {
 
     private static let cache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.totalCostLimit = 4 * 1024 * 1024
+        // Лимит и cost считаются в байтах декодированных пикселей (RGBA).
+        cache.totalCostLimit = 32 * 1024 * 1024
         return cache
     }()
 
@@ -30,7 +31,9 @@ enum RemoteImageCache {
         if let cached = cache.object(forKey: urlString as NSString) { return cached }
         guard let data = await download(url), let image = downsample(data) else { return nil }
         let scale = image.scale
-        let cost = Int(image.size.width * scale) * Int(image.size.height * scale)
+        // Декодированный кадр занимает ~4 байта на пиксель (RGBA): cost
+        // должен быть в тех же единицах, что и totalCostLimit.
+        let cost = Int(image.size.width * scale) * Int(image.size.height * scale) * 4
         cache.setObject(image, forKey: urlString as NSString, cost: cost)
         return image
     }

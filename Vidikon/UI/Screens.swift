@@ -141,6 +141,15 @@ struct VidikonRoot: View {
                 }
             }
             guard !Task.isCancelled else { return }
+            if let profileId = request.profileId,
+               model.state.savedProfiles.contains(where: { $0.id == profileId }),
+               model.state.activeProfileId != profileId {
+                // Переключиться не удалось (занято/смена пароля): не открываем
+                // вкладку чужому абоненту. Запрос потребляем, иначе он навсегда
+                // заблокировал бы тихий вход и проверки при возврате в приложение.
+                model.consumeNotification()
+                return
+            }
             model.applyNotificationTab(request.tab)
             model.consumeNotification()
         }
@@ -264,7 +273,14 @@ struct CorruptedProtectionView: View {
                 Text("Не удалось прочитать защиту PIN-кодом").font(.title3).multilineTextAlignment(.center)
                 Text("Данные на устройстве недоступны без сброса. Сохранённые абоненты и пароли будут удалены.")
                     .multilineTextAlignment(.center)
-                Button("Сбросить данные") { confirm = true }
+                HStack(spacing: 12) {
+                    // Временный сбой Keychain не должен принуждать к удалению:
+                    // повторное чтение может вернуть защиту.
+                    Button("Повторить") { model.refreshSecurity() }
+                        .buttonStyle(.bordered)
+                    Button("Сбросить данные") { confirm = true }
+                        .buttonStyle(.borderedProminent)
+                }
             }
             .padding(32)
             .frame(maxWidth: .infinity)
