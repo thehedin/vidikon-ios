@@ -57,16 +57,24 @@ final class CabinetClient {
         if hasCaptcha(start.html) {
             return .failure(message: "Кабинет запросил капчу — откройте сайт в браузере")
         }
-        let response = try await submit(
-            "/api.php?r=site/login",
-            fields: [
-                ("LoginForm[login]", login),
-                ("LoginForm[password]", password),
-                ("YII_CSRF_TOKEN", csrf),
-                ("yt0", "Enter"),
-            ],
-            referer: CabinetEndpoint.baseURL + "/"
-        )
+        let response: CabinetPage
+        do {
+            response = try await submit(
+                "/api.php?r=site/login",
+                fields: [
+                    ("LoginForm[login]", login),
+                    ("LoginForm[password]", password),
+                    ("YII_CSRF_TOKEN", csrf),
+                    ("yt0", "Enter"),
+                ],
+                referer: CabinetEndpoint.baseURL + "/"
+            )
+        } catch is SessionExpiredError {
+            // Кабинет отвечает 401 на неверные данные, а 401 со страницей
+            // входа общий разбор считает истёкшей сессией. На форме входа
+            // это именно неверный логин/пароль.
+            return .failure(message: "Неверный логин или пароль")
+        }
         if looksLikeLogin(response) {
             // Капча после POST — не неверный пароль: честно объясняем причину.
             if hasCaptcha(response.html) {
