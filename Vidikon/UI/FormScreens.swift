@@ -383,6 +383,9 @@ struct TariffListView: View {
 struct TariffChangeConfirmView: View {
     @EnvironmentObject private var model: VidikonModel
     @State private var date = Date()
+    /// Дату по умолчанию ставим один раз — когда форма реально пришла,
+    /// а не в onAppear до её загрузки (иначе осталась бы сегодняшняя дата).
+    @State private var dateInitialized = false
 
     var body: some View {
         ScrollView {
@@ -420,13 +423,14 @@ struct TariffChangeConfirmView: View {
                 }
             }
         }
-        .onAppear {
-            if let info = model.state.tariffChangeInfo, let parsed = parseISODate(info.defaultDate) {
-                date = parsed
-            } else {
-                date = firstOfNextMonth()
-            }
-        }
+        .onAppear { applyDefaultDate() }
+        .onChange(of: model.state.tariffChangeInfo?.defaultDate) { _ in applyDefaultDate() }
+    }
+
+    private func applyDefaultDate() {
+        guard !dateInitialized, let info = model.state.tariffChangeInfo else { return }
+        date = parseISODate(info.defaultDate) ?? firstOfNextMonth()
+        dateInitialized = true
     }
 
     private func firstOfNextMonth() -> Date {
@@ -593,6 +597,8 @@ struct VoluntaryBlockView: View {
     @EnvironmentObject private var model: VidikonModel
     @State private var start = Date()
     @State private var days = 7
+    /// Дату начала ставим один раз — когда форма реально пришла.
+    @State private var startInitialized = false
 
     var body: some View {
         let form = model.state.voluntaryForm
@@ -659,16 +665,21 @@ struct VoluntaryBlockView: View {
                 Text("Договор: \(preview.agreement ?? "")\nУчётная запись: \(preview.account ?? "")\nДействует с: \(preview.from ?? "")\nДействует по: \(preview.to ?? "")")
             }
         }
-        .onAppear {
-            let range = voluntaryStartDateRange()
-            var proposed: Date?
-            if let raw = model.state.voluntaryForm?.startDate, let millis = voluntaryStartDateMillis(raw) {
-                proposed = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
-            }
-            // Кабинет отдаёт свою дату начала; если она вне допустимых границ —
-            // клампим, чтобы не отправить заведомо неприемлемый день.
-            start = proposed.map { min(max($0, range.lowerBound), range.upperBound) } ?? range.lowerBound
+        .onAppear { applyDefaultStart() }
+        .onChange(of: model.state.voluntaryForm?.startDate) { _ in applyDefaultStart() }
+    }
+
+    private func applyDefaultStart() {
+        guard !startInitialized, let form = model.state.voluntaryForm else { return }
+        let range = voluntaryStartDateRange()
+        var proposed: Date?
+        if let raw = form.startDate, let millis = voluntaryStartDateMillis(raw) {
+            proposed = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
         }
+        // Кабинет отдаёт свою дату начала; если она вне допустимых границ —
+        // клампим, чтобы не отправить заведомо неприемлемый день.
+        start = proposed.map { min(max($0, range.lowerBound), range.upperBound) } ?? range.lowerBound
+        startInitialized = true
     }
 
     private static func cabinetDay(_ date: Date) -> String {
