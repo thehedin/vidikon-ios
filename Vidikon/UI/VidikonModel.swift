@@ -263,6 +263,15 @@ func notificationMasterDeniedOpensSettings(granted: Bool) -> Bool { !granted }
 
 func paymentGatewayUsesPersistentStore() -> Bool { false }
 
+/// Данные прошлого абонента снимаем только после подтверждённого входа и записи.
+func profileSwitchClearsSubscriberData(loginSucceeded: Bool, persistSucceeded: Bool) -> Bool {
+    loginSucceeded && persistSucceeded
+}
+
+func wipeClearsNewsTask() -> Bool { true }
+
+func wipeClearsNotificationOpenPending() -> Bool { true }
+
 func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
     !sceneActive && (pinEnabled || corrupted)
 }
@@ -1980,17 +1989,19 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         invalidateOps()
         let outcome = WipeService().wipe()
         vkTask?.cancel()
-        vkTask = nil
+        if wipeClearsNewsTask() { vkTask = nil }
         resultPollJob?.cancel()
         resultPollJob = nil
         client.clearSession()
         client = CabinetClient()
         backup = nil
-        pendingNotification = nil
-        notificationOpenPending = false
-        notificationLoginAttempted = false
-        notificationLoginAttempts = 0
-        notificationSwitchAttempts = 0
+        if wipeClearsNotificationOpenPending() {
+            pendingNotification = nil
+            notificationOpenPending = false
+            notificationLoginAttempted = false
+            notificationLoginAttempts = 0
+            notificationSwitchAttempts = 0
+        }
         security = PinStore().settings()
         subScreen = nil
         greetingActive = false
@@ -2276,7 +2287,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     )
                     return
                 }
-                clearSubscriberScopedState()
+                if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
+                    clearSubscriberScopedState()
+                }
                 client.clearSession()
                 client = next
                 backup = nil
@@ -2296,7 +2309,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     state.profileMessage = silent ? nil : "Не удалось прочитать сохранённые профили"
                     return
                 }
-                clearSubscriberScopedState()
+                if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
+                    clearSubscriberScopedState()
+                }
                 client.clearSession()
                 client = next
                 backup = nil
