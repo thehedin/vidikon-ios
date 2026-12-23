@@ -14,6 +14,24 @@
 Нативное приложение на SwiftUI: баланс и платежи всегда под рукой,
 управление тарифом и услугами, своевременные уведомления о важных событиях.
 
+## Скриншоты
+
+<p align="center">
+  <img src="screenshots/iphone18promax/01-welcome.png" width="180" alt="Экран приветствия">
+  <img src="screenshots/iphone18promax/04-login.png" width="180" alt="Вход в кабинет">
+  <img src="screenshots/iphone18promax/06-balance.png" width="180" alt="Баланс">
+</p>
+<p align="center">
+  <img src="screenshots/iphone18promax/07-payments.png" width="180" alt="Платежи">
+  <img src="screenshots/iphone18promax/08-payment-history.png" width="180" alt="История платежей">
+  <img src="screenshots/iphone18promax/09-services.png" width="180" alt="Тарифы и услуги">
+</p>
+<p align="center">
+  <img src="screenshots/iphone18promax/10-news.png" width="180" alt="Новости">
+  <img src="screenshots/iphone18promax/11-help.png" width="180" alt="Помощь">
+  <img src="screenshots/iphone18promax/12-pin.png" width="180" alt="PIN-код">
+</p>
+
 ## Возможности
 
 **Личный кабинет**
