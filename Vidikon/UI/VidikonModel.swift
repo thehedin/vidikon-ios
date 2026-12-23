@@ -263,6 +263,42 @@ func notificationMasterDeniedOpensSettings(granted: Bool) -> Bool { !granted }
 
 func paymentGatewayUsesPersistentStore() -> Bool { false }
 
+func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
+    !sceneActive && (pinEnabled || corrupted)
+}
+
+/// Итог оплаты публикуем только для той же заявки и той же эпохи сессии.
+func paymentResultStillApplies(
+    capturedStartedAt: Int64,
+    currentStartedAt: Int64,
+    credited: Bool,
+    epochCurrent: Bool
+) -> Bool {
+    guard epochCurrent, capturedStartedAt != 0 else { return false }
+    if credited { return currentStartedAt == 0 || currentStartedAt == capturedStartedAt }
+    return currentStartedAt == capturedStartedAt
+}
+
+func reauthMayPublishPendingChange(capturedGeneration: Int, currentGeneration: Int) -> Bool {
+    capturedGeneration == currentGeneration
+}
+
+/// Повтор тихого переключения абонента из deep-link: общий потолок и пауза
+/// на профиль, чтобы перезапуск `.task(id:)` не крутил вход бесконечно.
+enum NotificationSwitchPolicy {
+    static let maxAttempts = 3
+    static let cooldown: TimeInterval = 1.0
+
+    static func canAttempt(attempts: Int, maxAttempts: Int = maxAttempts) -> Bool {
+        attempts < maxAttempts
+    }
+
+    static func cooldownActive(lastAttempt: Date?, now: Date, interval: TimeInterval = cooldown) -> Bool {
+        guard let lastAttempt else { return false }
+        return now.timeIntervalSince(lastAttempt) < interval
+    }
+}
+
 /// Можно ли тихо войти по сохранённому профилю для тапа по уведомлению.
 enum NotificationLoginPolicy {
     /// Общий потолок тихих попыток на один тап: счётчик живёт в модели
@@ -321,6 +357,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Сколько тихих входов уже было по текущему deep-link. Не сбрасывается
     /// при потере сессии и переживает перезапуск `.task(id:)`.
     private var notificationLoginAttempts = 0
+    /// Сколько тихих переключений абонента уже было по текущему deep-link.
+    private var notificationSwitchAttempts = 0
+    /// Последняя тихая попытка switchProfile по id абонента.
+    private var silentSwitchAt: [String: Date] = [:]
 
     private var client = CabinetClient()
     private let market = MarketClient()
@@ -994,6 +1034,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 // Проверка не удалась — заявка осталась, опрос догонит её сам.
             }
             guard self.opStillCurrent(generation) else { return }
+            let currentStarted = VidikonLocks.notifications.withLock { store.pendingPaymentStartedAt }
+            guard paymentResultStillApplies(
+                capturedStartedAt: startedAt,
+                currentStartedAt: currentStarted,
+                credited: credited != nil,
+                epochCurrent: true
+            ) else { return }
             let trimmed = credited?.amount?.trimmingCharacters(in: .whitespaces) ?? ""
             state.paymentResult = PaymentResult(
                 credited: credited != nil,
@@ -1792,12 +1839,31 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             return false
         }
         if target.id == stored.state.activeId, state.token != nil { return false }
+        if silent, NotificationSwitchPolicy.cooldownActive(lastAttempt: silentSwitchAt[id], now: Date()) {
+            return false
+        }
+        if silent { silentSwitchAt[id] = Date() }
         state.profileBusy = true
         state.profileMessage = nil
         Task {
             await startProfile(target, adding: false, silent: silent)
         }
         return true
+    }
+
+    /// Тихое переключение из уведомления: считает попытки на модели, а не в `.task`.
+    @discardableResult
+    func switchProfileForNotification(id: String) -> Bool {
+        guard NotificationSwitchPolicy.canAttempt(attempts: notificationSwitchAttempts) else { return false }
+        if NotificationSwitchPolicy.cooldownActive(lastAttempt: silentSwitchAt[id], now: Date()) {
+            return false
+        }
+        notificationSwitchAttempts += 1
+        return switchProfile(id: id, silent: true)
+    }
+
+    func notificationSwitchAttemptsExhausted() -> Bool {
+        !NotificationSwitchPolicy.canAttempt(attempts: notificationSwitchAttempts)
     }
 
     func addProfile(login: String, password: String) {
@@ -1914,11 +1980,17 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         invalidateOps()
         let outcome = WipeService().wipe()
         vkTask?.cancel()
+        vkTask = nil
         resultPollJob?.cancel()
         resultPollJob = nil
         client.clearSession()
         client = CabinetClient()
         backup = nil
+        pendingNotification = nil
+        notificationOpenPending = false
+        notificationLoginAttempted = false
+        notificationLoginAttempts = 0
+        notificationSwitchAttempts = 0
         security = PinStore().settings()
         subScreen = nil
         greetingActive = false
@@ -1957,6 +2029,32 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         }
     }
 
+    /// Повторное чтение Keychain после временного сбоя: без записи и без сброса.
+    func retryDamagedProfileLoad() {
+        guard let loaded = profiles.load() else {
+            applyProfileLoad(ProfileStore.unreadableLoad())
+            state.profileMessage = ProfileDamageMessage.retryFailed
+            return
+        }
+        applyProfileLoad(loaded)
+        state.profileMessage = nil
+        if loaded.damaged {
+            state.successMessage = nil
+            return
+        }
+        state.successMessage = ProfileDamageMessage.retryRecovered
+        if !loaded.state.profiles.isEmpty {
+            engine.scheduleIfNeeded()
+        }
+        if let active = loaded.state.active,
+           state.token == nil,
+           state.pendingToken == nil,
+           !state.loading,
+           !state.profileBusy {
+            login(active.login, password: active.password, auto: true)
+        }
+    }
+
     func rollbackDamagedProfiles() {
         guard let loaded = profiles.rollbackToBackup() else {
             state.profileMessage = ProfileDamageMessage.rollbackFailed
@@ -1970,6 +2068,31 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             return
         }
         state.successMessage = ProfileDamageMessage.rolledBack
+        if !loaded.state.profiles.isEmpty {
+            engine.scheduleIfNeeded()
+        }
+        if let active = loaded.state.active,
+           state.token == nil,
+           state.pendingToken == nil,
+           !state.loading,
+           !state.profileBusy {
+            login(active.login, password: active.password, auto: true)
+        }
+    }
+
+    func rollbackDamagedProfilesToRescue() {
+        guard let loaded = profiles.rollbackToRescue() else {
+            state.profileMessage = ProfileDamageMessage.rescueFailed
+            return
+        }
+        applyProfileLoad(loaded)
+        state.profileMessage = nil
+        if loaded.damaged {
+            state.successMessage = nil
+            state.profileMessage = ProfileDamageMessage.rollbackStillDamaged
+            return
+        }
+        state.successMessage = ProfileDamageMessage.rescued
         if !loaded.state.profiles.isEmpty {
             engine.scheduleIfNeeded()
         }
@@ -2003,6 +2126,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         notificationOpenPending = true
         notificationLoginAttempted = false
         notificationLoginAttempts = 0
+        notificationSwitchAttempts = 0
         // Тап по уведомлению не должен наследовать прежнюю ошибку входа.
         state.message = nil
         let tab: HomeTab
@@ -2050,6 +2174,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         notificationOpenPending = false
         notificationLoginAttempted = false
         notificationLoginAttempts = 0
+        notificationSwitchAttempts = 0
     }
 
     func refreshSecurity() {
@@ -2067,17 +2192,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         UIApplication.shared.open(parsed)
     }
 
-    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
-        let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
-        let next = CabinetClient()
-        let generation = bump()
-        invalidateOps()
-        state.profileBusy = true
-        state.message = nil
-        state.profileMessage = nil
-        state.successMessage = nil
-        // Состояние смены тарифа относится к профилю: сбрасываем, доступность
-        // перепроверяем после входа нового абонента.
+    /// Данные вкладок относятся к абоненту: сбрасываем только после подтверждённого входа.
+    private func clearSubscriberScopedState() {
         state.tariffAvailable = nil
         state.tariffAccounts = []
         state.tariffOptions = []
@@ -2089,9 +2205,6 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.tariffChangeBusy = false
         state.tariffChangeMessage = nil
         state.tariffChangeMessageSuccess = false
-        // Формы, каталог и итог оплаты относятся к абоненту: экраны
-        // перезагружают только пустые формы, поэтому старые данные прошлого
-        // профиля нужно убрать здесь же.
         state.paymentForm = nil
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
@@ -2118,15 +2231,26 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.passwordChangeForm = nil
         state.passwordChangeMessage = nil
         state.passwordChangeBusy = false
-        // Это тоже данные абонента: без сброса вкладки показали бы прошлого.
         state.profile = nil
         state.payments = []
         state.promisedPayments = []
         subScreen = nil
+    }
+
+    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
+        let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
+        let next = CabinetClient()
+        let generation = bump()
+        invalidateOps()
+        state.profileBusy = true
+        state.message = nil
+        state.profileMessage = nil
+        state.successMessage = nil
         let result: LoginResult
         do {
             result = try await next.login(login: target.login, password: target.password)
         } catch is CancellationError {
+            if self.generation == generation { state.profileBusy = false }
             return
         } catch {
             guard self.generation == generation else { return }
@@ -2152,6 +2276,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     )
                     return
                 }
+                clearSubscriberScopedState()
                 client.clearSession()
                 client = next
                 backup = nil
@@ -2163,16 +2288,18 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     state.profileMessage = silent ? nil : "Не удалось переключить профиль"
                     return
                 }
-                client.clearSession()
-                client = next
-                backup = nil
                 guard let saved = profiles.state(),
                       sessionProfileMatchesLogin(saved, login: target.login)
                 else {
+                    next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось прочитать сохранённые профили"
                     return
                 }
+                clearSubscriberScopedState()
+                client.clearSession()
+                client = next
+                backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved)
             }
             state.profileBusy = false
@@ -2386,7 +2513,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     login: self.state.sessionLogin ?? "",
                     password: self.state.sessionPassword ?? ""
                 )
-                if case .passwordChangeRequired(let token, let form) = outcome {
+                if case .passwordChangeRequired(let token, let form) = outcome,
+                   reauthMayPublishPendingChange(capturedGeneration: generation, currentGeneration: self.generation) {
                     self.state.pendingToken = token
                     self.state.passwordChangeForm = form
                 }
@@ -2496,6 +2624,11 @@ enum ProfileDamageMessage {
     static let rolledBack = "Восстановлена предыдущая копия сохранённых абонентов"
     static let rollbackFailed = "Не удалось откатиться к предыдущей копии"
     static let rollbackStillDamaged = "Предыдущая копия тоже повреждена"
+    static let retryFailed = "Хранилище по-прежнему не читается. Попробуйте ещё раз."
+    static let retryRecovered = "Сохранённые абоненты снова читаются"
+    static let rescueFailed = "Не удалось восстановить сохранённую копию"
+    static let rescued = "Восстановлена сохранённая копия повреждённых абонентов"
+    static let continueWarning = "Повреждённые записи будут отброшены. Резервная копия не перезаписывается, пока вы явно не продолжите. Сначала сохраните копию, если она ещё нужна."
 }
 
 private extension ProfileState {
