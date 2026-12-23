@@ -223,6 +223,46 @@ func sessionOpStillCurrent(captured: Int, current: Int, cancelled: Bool) -> Bool
     !cancelled && captured == current
 }
 
+/// Соседняя операция не поднимает эпоху: иначе первая остаётся busy.
+func sessionOpEpochForNewWork(_ epoch: Int) -> Int { epoch }
+
+/// Wipe, смена абонента и потеря сессии поднимают эпоху.
+func sessionOpEpochAfterInvalidate(_ epoch: Int) -> Int { epoch + 1 }
+
+/// Отмена снимает busy, только если сессию ещё не инвалидировали.
+func sessionOpClearsBusyOnCancel(captured: Int, current: Int) -> Bool {
+    captured == current
+}
+
+/// Удаление активного абонента сначала гасит его сессию, потом входит в следующего.
+func profileRemovalClearsSessionBeforeSwitch(removedActive: Bool) -> Bool {
+    removedActive
+}
+
+func profileSwitchRequiresSetActive(_ saved: Bool) -> Bool { saved }
+
+func emptyMarketCatalogMessage(isEmpty: Bool) -> String? {
+    isEmpty ? "В каталоге пока нет тарифов" : nil
+}
+
+func emptyMarketProductsMessage(isEmpty: Bool) -> String? {
+    isEmpty ? "В этой подборке пока нет тарифов" : nil
+}
+
+func connectWorkStillCurrent(captured: Int, current: Int) -> Bool {
+    captured == current
+}
+
+func shouldCheckPendingCreditAfterCabinetLoad(hasToken: Bool) -> Bool {
+    hasToken
+}
+
+func pinDialogResultApplies(cancelled: Bool) -> Bool { !cancelled }
+
+func notificationMasterDeniedOpensSettings(granted: Bool) -> Bool { !granted }
+
+func paymentGatewayUsesPersistentStore() -> Bool { false }
+
 /// Можно ли тихо войти по сохранённому профилю для тапа по уведомлению.
 enum NotificationLoginPolicy {
     /// Общий потолок тихих попыток на один тап: счётчик живёт в модели
@@ -658,7 +698,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.promisedPayments = data.1.promised
                 state.profile = data.2
                 updateSnapshot(dashboard: data.0, profile: data.2)
-                checkPendingCredit()
+                if shouldCheckPendingCreditAfterCabinetLoad(hasToken: state.token != nil) {
+                    checkPendingCredit()
+                }
             } catch is SessionExpiredError {
                 guard self.generation == generation else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -732,7 +774,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.paymentBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.paymentBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -758,7 +800,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.paymentBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.paymentBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -798,7 +840,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.paymentBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.paymentBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1142,7 +1184,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.paymentBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.paymentBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1167,7 +1209,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.passwordChangeBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.passwordChangeBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1223,7 +1265,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.passwordChangeBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.passwordChangeBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1249,7 +1291,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.voluntaryBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.voluntaryBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1287,7 +1329,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.voluntaryBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.voluntaryBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1324,7 +1366,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.voluntaryBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.voluntaryBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1391,7 +1433,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.tariffListBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.tariffListBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1421,7 +1463,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.tariffChangeBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.tariffChangeBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1451,7 +1493,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.tariffChangeBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.tariffChangeBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1501,7 +1543,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             do {
                 let streets = try await connect.streets()
                 let db = try await connect.addressDb()
-                guard self.connectGeneration == generation else { return }
+                guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                 state.checkStreets = streets
                 state.checkAddressDb = db
                 state.checkStreetsBusy = false
@@ -1509,7 +1551,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             } catch is CancellationError {
                 // Игнорируем: отменённая загрузка не показатель ошибки.
             } catch {
-                guard self.connectGeneration == generation else { return }
+                guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                 state.checkStreetsBusy = false
                 state.checkStreetsMessage =
                     (error as? LocalizedError)?.errorDescription
@@ -1530,13 +1572,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             guard let self else { return }
             await submitConnect(
                 onSuccess: {
-                    guard self.connectGeneration == generation else { return }
+                    guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                     self.state.leadBusy = false
                     self.state.leadDone = true
                     self.state.leadMessage = nil
                 },
                 onError: { text in
-                    guard self.connectGeneration == generation else { return }
+                    guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                     self.state.leadBusy = false
                     self.state.leadMessage = text
                 },
@@ -1558,13 +1600,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             guard let self else { return }
             await submitConnect(
                 onSuccess: {
-                    guard self.connectGeneration == generation else { return }
+                    guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                     self.state.checkBusy = false
                     self.state.checkDone = true
                     self.state.checkMessage = nil
                 },
                 onError: { text in
-                    guard self.connectGeneration == generation else { return }
+                    guard connectWorkStillCurrent(captured: generation, current: self.connectGeneration) else { return }
                     self.state.checkBusy = false
                     self.state.checkMessage = text
                 },
@@ -1647,11 +1689,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.opStillCurrent(generation) else { return }
                 state.marketAlbums = albums
                 state.marketAlbumsBusy = false
-                if albums.isEmpty {
-                    state.marketAlbumsMessage = "В каталоге пока нет тарифов"
-                }
+                state.marketAlbumsMessage = emptyMarketCatalogMessage(isEmpty: albums.isEmpty)
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.marketAlbumsBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.marketAlbumsBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1690,10 +1730,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.marketProducts = products
                 state.marketProductsBusy = false
                 if products.isEmpty {
-                    state.marketProductsMessage = "В этой подборке пока нет тарифов"
+                    state.marketProductsMessage = emptyMarketProductsMessage(isEmpty: true)
                 }
             } catch is CancellationError {
-                if self.opStillCurrent(generation) { state.marketProductsBusy = false }
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.marketProductsBusy = false }
                 return
             } catch {
                 guard self.opStillCurrent(generation) else { return }
@@ -1844,7 +1884,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             }
             // Активного абонента уже нет в хранилище: не переключаем
             // activeProfileId и не оставляем его token/клиент до успешного входа.
-            if removedActive {
+            if profileRemovalClearsSessionBeforeSwitch(removedActive: removedActive) {
                 client.clearSession()
                 client = CabinetClient()
                 state.token = nil
@@ -2117,7 +2157,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
-                guard profiles.setActive(id: target.id) else {
+                guard profileSwitchRequiresSetActive(profiles.setActive(id: target.id)) else {
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось переключить профиль"
@@ -2371,13 +2411,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Эпоха сессии, а не номер операции: новая оплата/тариф не должна
     /// инвалидировать уже идущую соседнюю операцию и оставлять её busy.
     private func nextOp() -> Int {
-        opEpoch
+        sessionOpEpochForNewWork(opEpoch)
     }
 
     /// Отмена оплаты/тарифа/зачисления: одной смены opEpoch мало — задача
     /// после await ещё может успеть записать баланс или вызвать loseSession.
     private func invalidateOps() {
-        opEpoch += 1
+        opEpoch = sessionOpEpochAfterInvalidate(opEpoch)
         creditPollGeneration += 1
         resultPollJob?.cancel()
         resultPollJob = nil

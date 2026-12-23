@@ -424,17 +424,7 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
             return
         }
         if let error {
-            if let urlError = error as? URLError, urlError.code == .cancelled {
-                if state.data.count > state.maxBytes {
-                    state.finish(.failure(CabinetFailure(message: "Ответ кабинета слишком большой")))
-                    return
-                }
-                // Отмена Task приходит как URLError, а не CancellationError:
-                // иначе экран показал бы сетевую ошибку на штатной отмене.
-                state.finish(.failure(CancellationError()))
-                return
-            }
-            state.finish(.failure(error))
+            state.finish(.failure(mappedTransportFailure(error, oversized: state.data.count > state.maxBytes)))
             return
         }
         guard let http = state.response ?? task.response as? HTTPURLResponse else {
@@ -443,6 +433,17 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
         }
         state.finish(.success(Response(data: state.data, http: http, url: task.currentRequest?.url ?? state.url)))
     }
+}
+
+/// URLSession отдаёт отмену как URLError.cancelled: наружу это CancellationError.
+func mappedTransportFailure(_ error: Error, oversized: Bool) -> Error {
+    if let urlError = error as? URLError, urlError.code == .cancelled {
+        if oversized {
+            return CabinetFailure(message: "Ответ кабинета слишком большой")
+        }
+        return CancellationError()
+    }
+    return error
 }
 
 func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
