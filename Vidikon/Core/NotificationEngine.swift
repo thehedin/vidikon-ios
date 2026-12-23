@@ -147,6 +147,17 @@ func matchPendingPayment(
  * не отбрасываем: лучше не показать ложное зачисление, чем потерять реальный
  * платёж.
  */
+func unparsedRentSkipsBalanceOnly(_ accounts: [ServiceAccount]) -> Bool {
+    accounts.contains {
+        !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && parseMoney($0.rent) == nil
+    }
+}
+
+func notificationScheduleFlagsAfterCancel() -> (submittedThisLaunch: Bool, cancelRequested: Bool) {
+    (false, true)
+}
+
 func paymentIsCredited(_ status: String?) -> Bool {
     let value = status?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     if value.isEmpty { return true }
@@ -550,8 +561,9 @@ final class NotificationEngine {
         defer { VidikonLocks.schedule.unlock() }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.refreshId)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.processingId)
-        Self.cancelRequested = true
-        Self.submittedThisLaunch = false
+        let flags = notificationScheduleFlagsAfterCancel()
+        Self.cancelRequested = flags.cancelRequested
+        Self.submittedThisLaunch = flags.submittedThisLaunch
     }
 
     private func hasSubscribers() -> Bool {
@@ -839,10 +851,7 @@ final class NotificationEngine {
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
         if Task.isCancelled { return }
         if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
-            if dashboard.accounts.contains(where: {
-                !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && parseMoney($0.rent) == nil
-            }) {
+            if unparsedRentSkipsBalanceOnly(dashboard.accounts) {
                 // Сумму не проверить, но и «всё списано» утверждать нельзя:
                 // баланс проверим позже. Платежи этот отказ не блокирует.
             } else {

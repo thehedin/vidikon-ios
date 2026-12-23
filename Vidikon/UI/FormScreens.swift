@@ -524,7 +524,8 @@ struct NotificationSettingsView: View {
                                         var next = preferences
                                         next.master = true
                                         model.saveNotificationPreferences(next)
-                                    } else if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                    } else if notificationMasterDeniedOpensSettings(granted: granted),
+                                              let url = URL(string: UIApplication.openNotificationSettingsURLString) {
                                         await UIApplication.shared.open(url)
                                     }
                                     systemEnabled = await NotificationPoster.notificationsAllowed()
@@ -892,7 +893,7 @@ struct PinSettingsView: View {
                 // PBKDF2 на 120 000 итераций не должен подвешивать UI.
                 let ok = await Task.detached { PinStore().verify(pin: code) }.value
                 let wait = await Task.detached { PinStore().lockoutRemaining() }.value
-                guard !Task.isCancelled else { return }
+                guard pinDialogResultApplies(cancelled: Task.isCancelled) else { return }
                 busy = false
                 if ok {
                     onAuthenticated(item)

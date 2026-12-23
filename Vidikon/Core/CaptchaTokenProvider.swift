@@ -144,6 +144,13 @@ final class CaptchaTokenProvider {
         return (result as? Bool) ?? false
     }
 
+    /// v3: сначала виджет Elementor, иначе sitekey со страницы.
+    nonisolated static func captchaExecuteMode(widgetCount: Int, siteKey: String?) -> String {
+        if widgetCount > 0 { return "widget" }
+        if let siteKey, !siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "sitekey" }
+        return "none"
+    }
+
     /** Ответ evaluateJavaScript — строка JSON внутри строки. */
     nonisolated static func parseMintResult(_ raw: Any) -> String? {
         var payload = raw

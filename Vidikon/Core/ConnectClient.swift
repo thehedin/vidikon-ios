@@ -1,5 +1,9 @@
 import Foundation
 
+func connectResponseExceedsLimit(_ count: Int) -> Bool {
+    count > ConnectClient.maxResponseBytes
+}
+
 /** Ошибка форм подключения: message уже по-русски и показывается в UI напрямую. */
 struct ConnectError: Error, LocalizedError {
     let message: String
@@ -359,7 +363,7 @@ struct ConnectClient {
     private func connectSession() -> URLSession { Self.session }
 
     private func rejectOversized(_ data: Data) throws {
-        if data.count > Self.maxBytes {
+        if connectResponseExceedsLimit(data.count) {
             throw ConnectError(message: "Ответ сайта слишком большой")
         }
     }

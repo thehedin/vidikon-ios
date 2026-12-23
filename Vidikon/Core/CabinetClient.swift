@@ -169,7 +169,7 @@ final class CabinetClient {
         confirmPassword: String
     ) async throws -> LoginResult {
         let pending = stateLock.withLock { () -> PendingChange? in
-            guard pendingStamp[pendingToken] == sessionStamp else { return nil }
+            guard pendingChangeBelongsToSession(tokenStamp: pendingStamp[pendingToken], sessionStamp: sessionStamp) else { return nil }
             return pendingChanges[pendingToken]
         }
         guard let pending else {
@@ -1046,6 +1046,10 @@ private extension LoginResult {
             return .failure(message: "Пароль изменён, но кабинет снова запросил его смену")
         }
     }
+}
+
+func pendingChangeBelongsToSession(tokenStamp: Int?, sessionStamp: Int) -> Bool {
+    tokenStamp == sessionStamp
 }
 
 private extension Document {
