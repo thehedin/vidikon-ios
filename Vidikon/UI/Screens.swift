@@ -1,5 +1,5 @@
 import LocalAuthentication
-import UIKit
+import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -594,7 +594,7 @@ struct ForcePasswordView: View {
     }
 }
 
-/// Компактная «чип»-кнопка для шапки и подэкранов («Выйти», «Назад»):
+/// Компактная «чип»-кнопка для подэкранов внутри вкладки («Назад» в поддержке):
 /// у подписи появляется ощутимая зона нажатия и фон, как у настоящей кнопки.
 struct ChipButtonStyle: ButtonStyle {
     var foreground: Color = VidikonPalette.ink
@@ -611,6 +611,116 @@ struct ChipButtonStyle: ButtonStyle {
             )
             .foregroundStyle(foreground)
             .contentShape(Capsule())
+    }
+}
+
+/// Кнопки синей шапки кабинета: белый текст того же размера, что у чипа.
+/// «Выйти» полужирный — белый на #008FC9 для мелкого текста ниже 4.5:1.
+struct CabinetHeaderButtonStyle: ButtonStyle {
+    var emphasized: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(emphasized ? .semibold : .medium))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .foregroundStyle(Color.white)
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Локальный стиль статус-бара: глобальный UIStatusBarStyle в Info.plist
+/// не трогаем. Пока открыт кабинет, корневой контроллер отдаёт стиль шапки;
+/// после ухода из кабинета снова системное значение.
+struct CabinetStatusBarStyle: UIViewControllerRepresentable {
+    var style: UIStatusBarStyle
+
+    func makeUIViewController(context: Context) -> CabinetStatusBarController {
+        CabinetStatusBarController(style: style)
+    }
+
+    func updateUIViewController(_ controller: CabinetStatusBarController, context: Context) {
+        controller.style = style
+    }
+}
+
+final class CabinetStatusBarController: UIViewController {
+    var style: UIStatusBarStyle {
+        didSet { refresh() }
+    }
+
+    init(style: UIStatusBarStyle) {
+        self.style = style
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) {
+        self.style = .default
+        super.init(coder: coder)
+    }
+
+    override var preferredStatusBarStyle: UIStatusBarStyle { style }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        refresh()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        // Кабинет закрыли: статус-бар стартовых экранов снова системный.
+        CabinetStatusBarHook.active = nil
+        view.window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        refresh()
+    }
+
+    fileprivate func refresh() {
+        CabinetStatusBarHook.active = self
+        if let root = view.window?.rootViewController {
+            CabinetStatusBarHook.install(on: root)
+            root.setNeedsStatusBarAppearanceUpdate()
+        }
+        setNeedsStatusBarAppearanceUpdate()
+        parent?.setNeedsStatusBarAppearanceUpdate()
+    }
+}
+
+/// UIHostingController перекрывает preferredStatusBarStyle и не спрашивает
+/// вложенный representable. На время кабинета подменяем стиль у класса
+/// корневого контроллера; Info.plist и стартовые экраны не трогаем.
+enum CabinetStatusBarHook {
+    static weak var active: CabinetStatusBarController?
+    private static var hookedClasses = Set<String>()
+
+    static func install(on root: UIViewController) {
+        let cls: AnyClass = type(of: root)
+        let name = NSStringFromClass(cls)
+        guard !hookedClasses.contains(name) else { return }
+        hookedClasses.insert(name)
+        let originalSel = #selector(getter: UIViewController.preferredStatusBarStyle)
+        let swizzledSel = #selector(getter: UIViewController.vidikon_preferredStatusBarStyle)
+        guard let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSel) else { return }
+        let swizzledImp = method_getImplementation(swizzledMethod)
+        let types = method_getTypeEncoding(swizzledMethod)
+        class_addMethod(cls, swizzledSel, swizzledImp, types)
+        guard let addedMethod = class_getInstanceMethod(cls, swizzledSel),
+              let originalMethod = class_getInstanceMethod(cls, originalSel)
+        else { return }
+        method_exchangeImplementations(originalMethod, addedMethod)
+    }
+}
+
+private extension UIViewController {
+    @objc var vidikon_preferredStatusBarStyle: UIStatusBarStyle {
+        if let active = CabinetStatusBarHook.active, active.view.window != nil {
+            return active.style
+        }
+        return self.vidikon_preferredStatusBarStyle
     }
 }
 
