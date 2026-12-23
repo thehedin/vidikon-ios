@@ -1,7 +1,23 @@
 import Foundation
 
+/// Итог разбора сохранённого blob: выжившие профили и признак повреждения.
+/// Пустой список без `damaged` — нормальное отсутствие данных, а не потеря.
+struct ProfileDecodeResult: Equatable {
+    var state: ProfileState
+    var damaged: Bool
+    var unknownVersion: Bool
+
+    static let empty = ProfileDecodeResult(state: ProfileState(), damaged: false, unknownVersion: false)
+
+    static func unreadable(unknownVersion: Bool = false) -> ProfileDecodeResult {
+        ProfileDecodeResult(state: ProfileState(), damaged: true, unknownVersion: unknownVersion)
+    }
+}
+
 enum ProfileCodec {
-    static let version = 1
+    /// Текущий формат записи. Версия 1 читается как старый blob без миграции полей.
+    static let version = 2
+    static let legacyVersion = 1
 
     static func encode(_ state: ProfileState) -> String {
         let safe = ProfileRules.sanitize(state.profiles, activeId: state.activeId)
@@ -26,30 +42,60 @@ enum ProfileCodec {
         if let activeId = safe.activeId { root["activeId"] = activeId }
         guard let data = try? JSONSerialization.data(withJSONObject: root),
               let text = String(data: data, encoding: .utf8)
-        else { return #"{"version":1,"profiles":[]}"# }
+        else { return #"{"version":2,"profiles":[]}"# }
         return text
     }
 
     static func decode(_ raw: String?) -> ProfileState {
-        decodeOrNull(raw) ?? ProfileState()
+        inspect(raw).state
     }
 
+    /// Совместимость со старыми вызовами: nil только при полном отказе чтения.
+    /// Частичное повреждение больше не маскируется — для него нужен inspect().
     static func decodeOrNull(_ raw: String?) -> ProfileState? {
-        guard let raw else { return ProfileState() }
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return ProfileState() }
+        let result = inspect(raw)
+        if result.damaged && result.state.profiles.isEmpty { return nil }
+        return result.state
+    }
+
+    /// Разбор без тихой потери: выжившие профили возвращаются вместе с флагом damage.
+    static func inspect(_ raw: String?) -> ProfileDecodeResult {
+        guard let raw else { return .empty }
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .empty }
         guard let data = raw.data(using: .utf8),
               let parsed = try? JSONSerialization.jsonObject(with: data)
-        else { return nil }
-        guard let root = parsed as? [String: Any] else { return nil }
-        if let version = jsonInt(root["version"]), version > Self.version { return nil }
-        guard let array = root["profiles"] as? [Any] else { return nil }
-        let profiles = array.compactMap { element -> Profile? in
-            guard let object = element as? [String: Any] else { return nil }
-            return parseProfile(object)
+        else { return .unreadable() }
+        guard let root = parsed as? [String: Any] else { return .unreadable() }
+        if let version = jsonInt(root["version"]), version > Self.version {
+            return .unreadable(unknownVersion: true)
         }
-        if !array.isEmpty && profiles.isEmpty { return nil }
+        guard let array = root["profiles"] as? [Any] else { return .unreadable() }
+        var parsedProfiles: [Profile] = []
+        var dropped = 0
+        parsedProfiles.reserveCapacity(array.count)
+        for element in array {
+            guard let object = element as? [String: Any], let profile = parseProfile(object) else {
+                dropped += 1
+                continue
+            }
+            parsedProfiles.append(profile)
+        }
         let activeId = jsonString(root["activeId"], trim: true)
-        return ProfileRules.sanitize(profiles, activeId: activeId)
+        let sanitized = ProfileRules.sanitize(parsedProfiles, activeId: activeId)
+        // Дубликаты id/логина и обрезка по лимиту — штатная санитизация, не damage.
+        // Повреждение — только неразобранные элементы массива.
+        let damaged = dropped > 0
+        return ProfileDecodeResult(state: sanitized, damaged: damaged, unknownVersion: false)
+    }
+
+    /// Версия blob: nil, если поля нет (считаем старым форматом).
+    static func storedVersion(_ raw: String?) -> Int? {
+        guard let raw,
+              let data = raw.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data),
+              let root = parsed as? [String: Any]
+        else { return nil }
+        return jsonInt(root["version"])
     }
 
     private static func parseProfile(_ json: [String: Any]) -> Profile? {
