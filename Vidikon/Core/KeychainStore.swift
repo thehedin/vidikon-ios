@@ -317,6 +317,9 @@ final class ProfileStore {
         // Неизвестная версия не даёт выживших записей: «продолжить» записало бы
         // пустое состояние и затёрло бы backup повреждённым blob.
         if loaded.unknownVersion { return nil }
+        // Ноль выживших записало бы пустой main; следующее здоровое чтение
+        // приняло бы его за норму и затёрло backup.
+        if loaded.state.profiles.isEmpty { return nil }
         if let raw = currentRawData() {
             _ = storage.write(account: rescueAccount, data: raw)
         }
@@ -367,16 +370,16 @@ final class ProfileStore {
                 return damagedLoad(surviving: decoded.state, unknownVersion: decoded.unknownVersion)
             }
             migrateIfNeeded(raw: raw)
-            // После здорового чтения backup = последняя целая копия:
-            // откат после последующей порчи вернёт её, а не более старый blob.
-            if let latest = currentRawData() {
+            // Backup обновляем только целым непустым blob: пустое «здоровое»
+            // чтение не должно затирать последнюю копию без решения пользователя.
+            if let latest = currentRawData(), shouldRefreshBackup(with: latest, state: decoded.state) {
                 _ = storage.write(account: backupAccount, data: latest)
             }
             return ProfileLoad(
                 state: decoded.state,
                 damaged: false,
                 unknownVersion: false,
-                canRollback: backupAvailable()
+                canRollback: backupAvailable() || rescueAvailable()
             )
         case .missing:
             // Нет основного blob, но есть копия: это не первый запуск.
@@ -411,9 +414,34 @@ final class ProfileStore {
         guard stored < ProfileCodec.version else { return }
         let decoded = ProfileCodec.inspect(raw)
         guard !decoded.damaged else { return }
+        // Сначала копия v1 в backup: иначе сбой записи версии 2 оставит
+        // и main, и backup без исходного blob.
+        if let current = currentRawData() {
+            guard storage.write(account: backupAccount, data: current) else { return }
+        }
         // Пишем версию 2 напрямую: через write() чтение снова вызвало бы миграцию.
         guard let encoded = ProfileCodec.encode(decoded.state).data(using: .utf8) else { return }
         _ = storage.write(account: account, data: encoded)
+    }
+
+    /// Пустой список не становится новой backup-копией, пока лежит прошлая.
+    private func shouldRefreshBackup(with latest: Data, state: ProfileState) -> Bool {
+        if state.profiles.isEmpty, backupAvailable() || rescueAvailable() {
+            if let backup = backupRawData(),
+               let raw = String(data: backup, encoding: .utf8),
+               !ProfileCodec.inspect(raw).state.profiles.isEmpty {
+                return false
+            }
+        }
+        _ = latest
+        return true
+    }
+
+    private func backupRawData() -> Data? {
+        if case .found(let data) = storage.readDetailed(account: backupAccount) {
+            return data
+        }
+        return nil
     }
 
     private func backupAvailable() -> Bool {

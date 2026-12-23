@@ -48,6 +48,9 @@ final class ProfileCodecTests: XCTestCase {
         XCTAssertEqual(ProfileCodec.decode(nil), ProfileState())
         XCTAssertEqual(ProfileCodec.decode(""), ProfileState())
         XCTAssertEqual(ProfileCodec.decode("   "), ProfileState())
+        XCTAssertFalse(ProfileCodec.inspect(nil).damaged)
+        XCTAssertTrue(ProfileCodec.inspect("").damaged)
+        XCTAssertTrue(ProfileCodec.inspect("   ").damaged)
     }
 
     func testCorruptedJsonDoesNotThrow() {
@@ -58,7 +61,7 @@ final class ProfileCodecTests: XCTestCase {
 
     func testStrictDecodeDistinguishesMissingDataFromCorruption() {
         XCTAssertEqual(ProfileCodec.decodeOrNull(nil), ProfileState())
-        XCTAssertEqual(ProfileCodec.decodeOrNull(""), ProfileState())
+        XCTAssertNil(ProfileCodec.decodeOrNull(""))
         XCTAssertEqual(ProfileCodec.decodeOrNull(ProfileCodec.encode(ProfileState())), ProfileState())
         XCTAssertNil(ProfileCodec.decodeOrNull("{not json"))
         XCTAssertNil(ProfileCodec.decodeOrNull("null"))

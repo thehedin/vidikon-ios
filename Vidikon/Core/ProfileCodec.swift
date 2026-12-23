@@ -61,7 +61,9 @@ enum ProfileCodec {
     /// Разбор без тихой потери: выжившие профили возвращаются вместе с флагом damage.
     static func inspect(_ raw: String?) -> ProfileDecodeResult {
         guard let raw else { return .empty }
-        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .empty }
+        // Пустой blob в хранилище — порча записи, а не «абонентов нет».
+        // Отсутствие ключа по-прежнему даёт nil и пустой список.
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .unreadable() }
         guard let data = raw.data(using: .utf8),
               let parsed = try? JSONSerialization.jsonObject(with: data)
         else { return .unreadable() }
