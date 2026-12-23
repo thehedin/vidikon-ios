@@ -103,32 +103,95 @@ final class LegacyCredentialStore {
     }
 }
 
+/// Снимок чтения хранилища профилей: выжившие записи и флаги для UI.
+struct ProfileLoad: Equatable {
+    var state: ProfileState
+    var damaged: Bool
+    var unknownVersion: Bool
+    var canRollback: Bool
+}
+
+/// Доступ к blob профилей: в приложении — Keychain, в тестах — память.
+protocol ProfileBlobStorage: AnyObject {
+    func write(account: String, data: Data) -> Bool
+    func readDetailed(account: String) -> KeychainStore.ReadResult
+    func delete(account: String) -> Bool
+}
+
+final class KeychainProfileBlobStorage: ProfileBlobStorage {
+    private let service: String
+
+    init(service: String = ProfileStore.service) {
+        self.service = service
+    }
+
+    func write(account: String, data: Data) -> Bool {
+        KeychainStore.write(service: service, account: account, data: data)
+    }
+
+    func readDetailed(account: String) -> KeychainStore.ReadResult {
+        KeychainStore.readDetailed(service: service, account: account)
+    }
+
+    func delete(account: String) -> Bool {
+        KeychainStore.delete(service: service, account: account)
+    }
+}
+
 final class ProfileStore {
     static let service = "tv.vidikon.lk.profiles"
-    private let account = "state"
+    static let stateAccount = "state"
+    static let backupAccount = "state.backup"
+    static let rescueAccount = "state.rescue"
+
+    private let storage: ProfileBlobStorage
+    private let account = ProfileStore.stateAccount
+    private let backupAccount = ProfileStore.backupAccount
+    private let rescueAccount = ProfileStore.rescueAccount
     private var lastKnown: ProfileState?
+
+    init(service: String = ProfileStore.service) {
+        self.storage = KeychainProfileBlobStorage(service: service)
+    }
+
+    init(storage: ProfileBlobStorage) {
+        self.storage = storage
+    }
+
+    /// Keychain не прочитался: для UI это тоже повреждение, а не пустой список.
+    static func unreadableLoad() -> ProfileLoad {
+        ProfileLoad(state: ProfileState(), damaged: true, unknownVersion: false, canRollback: false)
+    }
 
     func state() -> ProfileState {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        if let loaded = read() {
-            lastKnown = loaded
-            return loaded
+        if let loaded = readLoad() {
+            lastKnown = loaded.state
+            return loaded.state
         }
         return lastKnown ?? ProfileState()
     }
 
-    func load() -> ProfileState? {
+    /// nil — Keychain недоступен. Иначе выжившие профили и признак повреждения.
+    func load() -> ProfileLoad? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let loaded = read() else { return nil }
-        lastKnown = loaded
+        guard let loaded = readLoad() else { return nil }
+        lastKnown = loaded.state
         return loaded
     }
 
     /// Любая запись профилей запрещена, пока активен маркер полного выхода:
     /// иначе доработавшая корутина входа воскресит удалённые пароли.
+    /// Пока blob повреждён, обычные мутации тоже закрыты: иначе запись
+    /// закрепит потерю до решения пользователя.
     private func canMutate() -> Bool { !WipeState.isPending() }
+
+    private func healthyCurrent() -> ProfileState? {
+        guard let loaded = readLoad(), !loaded.damaged else { return nil }
+        return loaded.state
+    }
 
     func add(login: String, password: String) -> AddProfileResult {
         VidikonLocks.profiles.lock()
@@ -136,7 +199,7 @@ final class ProfileStore {
         guard canMutate() else { return .storageError }
         let cleanLogin = login.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanLogin.isEmpty || password.isEmpty { return .invalidCredentials }
-        guard let current = read() else { return .storageError }
+        guard let current = healthyCurrent() else { return .storageError }
         if let existing = current.profiles.first(where: {
             ProfileRules.normalizeLogin($0.login) == ProfileRules.normalizeLogin(cleanLogin)
         }) {
@@ -153,7 +216,7 @@ final class ProfileStore {
     func setActive(id: String) -> Bool {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard canMutate(), let current = read(),
+        guard canMutate(), let current = healthyCurrent(),
               current.profiles.contains(where: { $0.id == id }) else { return false }
         return write(ProfileState(profiles: current.profiles, activeId: id))
     }
@@ -161,7 +224,7 @@ final class ProfileStore {
     func update(id: String, transform: (Profile) -> Profile) -> Profile? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard canMutate(), let current = read(),
+        guard canMutate(), let current = healthyCurrent(),
               let index = current.profiles.firstIndex(where: { $0.id == id }) else { return nil }
         var updated = transform(current.profiles[index])
         updated.id = id
@@ -197,7 +260,7 @@ final class ProfileStore {
     func remove(id: String) -> ProfileState? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard canMutate(), let current = read() else { return nil }
+        guard canMutate(), let current = healthyCurrent() else { return nil }
         let profiles = current.profiles.filter { $0.id != id }
         let activeId = current.activeId == id ? nil : current.activeId
         let next = ProfileRules.sanitize(profiles, activeId: activeId)
@@ -210,9 +273,12 @@ final class ProfileStore {
     func clear() -> Bool {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        let deleted = KeychainStore.delete(service: Self.service, account: account)
-        if deleted { lastKnown = ProfileState() }
-        return deleted
+        let deleted = storage.delete(account: account)
+        let backupDeleted = storage.delete(account: backupAccount)
+        let rescueDeleted = storage.delete(account: rescueAccount)
+        let ok = deleted && backupDeleted && rescueDeleted
+        if ok { lastKnown = ProfileState() }
+        return ok
     }
 
     func migrateLegacy(login: String?, password: String?) -> Profile? {
@@ -221,30 +287,154 @@ final class ProfileStore {
         if cleanLogin.isEmpty || secret.isEmpty { return nil }
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard canMutate(), let current = read(), current.profiles.isEmpty else { return nil }
+        guard canMutate(), let current = healthyCurrent(), current.profiles.isEmpty else { return nil }
         let profile = Profile(id: ProfileRules.newId(), login: cleanLogin, password: secret)
         guard write(ProfileState(profiles: [profile], activeId: profile.id)) else { return nil }
         return profile
     }
 
-    private func read() -> ProfileState? {
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+    /// Копия повреждённого blob в Keychain: пароли не покидают защищённое хранилище.
+    func saveRescueCopy() -> Bool {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        guard let raw = rescueSource() else { return false }
+        return storage.write(account: rescueAccount, data: raw)
+    }
+
+    /// Явное решение пользователя: записать только выжившие профили и снять блок.
+    func acceptSurviving() -> ProfileLoad? {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        guard canMutate(), let loaded = readLoad(), loaded.damaged else { return nil }
+        if let raw = currentRawData() {
+            _ = storage.write(account: backupAccount, data: raw)
+            _ = storage.write(account: rescueAccount, data: raw)
+        }
+        guard write(loaded.state, allowDamaged: true) else { return nil }
+        return readLoad()
+    }
+
+    /// Откат к blob, сохранённому перед последней записью.
+    func rollbackToBackup() -> ProfileLoad? {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        guard canMutate() else { return nil }
+        switch storage.readDetailed(account: backupAccount) {
         case .found(let data):
-            guard let raw = String(data: data, encoding: .utf8) else { return nil }
-            return ProfileCodec.decodeOrNull(raw)
+            guard storage.write(account: account, data: data) else { return nil }
+            return readLoad()
+        case .missing, .failed:
+            return nil
+        }
+    }
+
+    private func readLoad() -> ProfileLoad? {
+        switch storage.readDetailed(account: account) {
+        case .found(let data):
+            guard let raw = String(data: data, encoding: .utf8) else {
+                return damagedLoad(surviving: ProfileState(), unknownVersion: false)
+            }
+            let decoded = ProfileCodec.inspect(raw)
+            if decoded.damaged {
+                return damagedLoad(surviving: decoded.state, unknownVersion: decoded.unknownVersion)
+            }
+            migrateIfNeeded(raw: raw)
+            // После здорового чтения backup = последняя целая копия:
+            // откат после последующей порчи вернёт её, а не более старый blob.
+            if let latest = currentRawData() {
+                _ = storage.write(account: backupAccount, data: latest)
+            }
+            return ProfileLoad(
+                state: decoded.state,
+                damaged: false,
+                unknownVersion: false,
+                canRollback: backupAvailable()
+            )
         case .missing:
-            return ProfileState()
+            // Нет основного blob, но есть копия: это не первый запуск.
+            if backupAvailable() {
+                return damagedLoad(surviving: ProfileState(), unknownVersion: false)
+            }
+            return ProfileLoad(
+                state: ProfileState(),
+                damaged: false,
+                unknownVersion: false,
+                canRollback: false
+            )
         case .failed:
             // Сбой Keychain ≠ «нет данных»: мутации откажутся, state() отдаст lastKnown.
             return nil
         }
     }
 
-    private func write(_ state: ProfileState) -> Bool {
+    private func damagedLoad(surviving: ProfileState, unknownVersion: Bool) -> ProfileLoad {
+        ProfileLoad(
+            state: surviving,
+            damaged: true,
+            unknownVersion: unknownVersion,
+            canRollback: backupAvailable()
+        )
+    }
+
+    /// Идемпотентная миграция здорового blob версии 1 в версию 2.
+    /// Повреждённое состояние не переписываем.
+    private func migrateIfNeeded(raw: String) {
+        let stored = ProfileCodec.storedVersion(raw) ?? ProfileCodec.legacyVersion
+        guard stored < ProfileCodec.version else { return }
+        let decoded = ProfileCodec.inspect(raw)
+        guard !decoded.damaged else { return }
+        // Пишем версию 2 напрямую: через write() чтение снова вызвало бы миграцию.
+        guard let encoded = ProfileCodec.encode(decoded.state).data(using: .utf8) else { return }
+        _ = storage.write(account: account, data: encoded)
+    }
+
+    private func backupAvailable() -> Bool {
+        if case .found = storage.readDetailed(account: backupAccount) {
+            return true
+        }
+        return false
+    }
+
+    private func currentRawData() -> Data? {
+        if case .found(let data) = storage.readDetailed(account: account) {
+            return data
+        }
+        return nil
+    }
+
+    private func rescueSource() -> Data? {
+        if let current = currentRawData() { return current }
+        if case .found(let data) = storage.readDetailed(account: backupAccount) {
+            return data
+        }
+        return nil
+    }
+
+    private func write(_ state: ProfileState, allowDamaged: Bool = false) -> Bool {
+        if !allowDamaged, isDamagedNow() { return false }
+        if let current = currentRawData() {
+            // Без копии предыдущего blob новую запись не делаем: иначе откат невозможен.
+            guard storage.write(account: backupAccount, data: current) else {
+                return false
+            }
+        }
         guard let data = ProfileCodec.encode(state).data(using: .utf8) else { return false }
-        let saved = KeychainStore.write(service: Self.service, account: account, data: data)
+        let saved = storage.write(account: account, data: data)
         if saved { lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId) }
         return saved
+    }
+
+    /// Проверка повреждения без миграции: write() не должен переписывать blob.
+    private func isDamagedNow() -> Bool {
+        switch storage.readDetailed(account: account) {
+        case .found(let data):
+            guard let raw = String(data: data, encoding: .utf8) else { return true }
+            return ProfileCodec.inspect(raw).damaged
+        case .missing:
+            return backupAvailable()
+        case .failed:
+            return true
+        }
     }
 }
 
