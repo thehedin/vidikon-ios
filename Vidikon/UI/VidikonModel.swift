@@ -626,7 +626,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     func setPeriod(from: String, to: String) {
-        guard isValidIsoDate(from), isValidIsoDate(to) else { return }
+        guard historyPeriodValid(from: from, to: to) else { return }
         state.periodFrom = from
         state.periodTo = to
         let generation = bump()
@@ -913,7 +913,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             let pollDeadline = Int64(Date().timeIntervalSince1970 * 1000) + creditPollMaxMs
             // Опрашиваем, пока открыто окно: закрытие экрана отменяет задачу.
             while !Task.isCancelled, state.paymentResult != nil {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: paymentPollIntervalMs)
                 if Task.isCancelled || state.paymentResult == nil { break }
                 // Новый опрос уже запущен, абонента сменили или заявка
                 // просрочена: этот цикл больше не про неё.
@@ -1608,6 +1608,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Выход с экранов каталога: состояние сбрасываем целиком,
     /// следующий вход загрузит свежие данные из VK.
     func closeMarketCatalog() {
+        // Экран закрываем всегда: busy-guard ниже защищает только данные,
+        // иначе каталог оставался открытым в кабинете после входа.
+        subScreen = nil
         if state.marketAlbumsBusy || state.marketProductsBusy { return }
         state.marketAlbums = []
         state.marketAlbumsBusy = false
@@ -1619,9 +1622,6 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.marketProductsMessage = nil
         state.marketProduct = nil
         state.marketFromTariff = false
-        // Возврат на стартовый экран должен показать вкладки, а не пустой
-        // подэкран каталога.
-        subScreen = nil
     }
 
     /// Запуск переключения абонента. Возвращает false, если переключение
@@ -1889,6 +1889,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.passwordChangeForm = nil
         state.passwordChangeMessage = nil
         state.passwordChangeBusy = false
+        // Это тоже данные абонента: без сброса вкладки показали бы прошлого.
+        state.profile = nil
+        state.payments = []
+        state.promisedPayments = []
         subScreen = nil
         let result: LoginResult
         do {

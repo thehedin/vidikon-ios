@@ -109,7 +109,9 @@ func matchPendingPayment(
     expectedSum: String? = nil
 ) -> Payment? {
     let attemptDate = Date(timeIntervalSince1970: Double(startedAt) / 1000)
-    let parts = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: attemptDate)
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "Europe/Moscow") ?? .current
+    let parts = calendar.dateComponents([.year, .month, .day], from: attemptDate)
     let attemptDay = (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
     let expectedAmount = parseMoney(expectedSum)
     var uniqueKeys = Set<String>()
@@ -127,7 +129,7 @@ func matchPendingPayment(
             amountRank = 1
         }
         let id = Int64(payment.paymentId?.trimmingCharacters(in: .whitespaces) ?? "") ?? Int64.max
-        return (amountRank, paymentDayNumber(payment), id)
+        return (paymentDayNumber(payment), amountRank, id)
     }
     return candidates
         .filter { key, payment in
@@ -234,11 +236,13 @@ func wasChargedThisMonth(payments: [Payment], rent: Double, month: Int, year: In
         // Пополнение 1-го числа не должно считаться списанием и глушить
         // предупреждение о балансе на весь месяц.
         let status = (payment.status ?? "").lowercased()
-        if ["зачисл", "поступ", "пополн"].contains(where: { status.contains($0) }) { return false }
+        if ["зачисл", "поступ", "пополн", "возврат"].contains(where: { status.contains($0) }) { return false }
         // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
         // чем молчать месяц.
         guard let amount = parseMoney(payment.amount) else { return false }
-        return abs(amount) + 0.005 >= rent * 0.9
+        // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
+        // платёж 900 закрывал бы две услуги по 500.
+        return abs(abs(amount) - rent) <= max(1, rent * 0.1)
     }
 }
 
@@ -407,6 +411,8 @@ enum NotificationPoster {
         profileId: String?
     ) async -> Bool {
         if WipeState.isPending() { return false }
+        // Общий переключатель приложения: выключили — не показываем ничего.
+        if !NotificationStateStore().preferences().master { return false }
         guard await notificationsAllowed() else { return false }
         let content = UNMutableNotificationContent()
         content.title = title
@@ -425,6 +431,15 @@ enum NotificationPoster {
         }
         if WipeState.isPending() {
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+            return false
+        }
+        if let profileId, profileId != legacyProfileId,
+           !ProfileStore().state().profiles.contains(where: { $0.id == profileId }) {
+            // Абонента удалили, пока готовился баннер: убираем и pending, и
+            // доставленное.
+            let center = UNUserNotificationCenter.current()
+            center.removePendingNotificationRequests(withIdentifiers: [id])
+            center.removeDeliveredNotifications(withIdentifiers: [id])
             return false
         }
         return true
@@ -518,9 +533,17 @@ final class NotificationEngine {
         }
         let work = Task {
             await self.performSync()
-            // Выполнившаяся заявка потреблена системой: перезаявляем на
-            // следующий цикл, иначе фоновые проверки закончатся навсегда.
-            self.scheduleIfNeeded(force: true)
+            if Task.isCancelled {
+                // Задача истекла: ничего не перезаявляем и не показываем.
+                complete(false)
+                return
+            }
+            // Разрешение могло быть отозвано: иначе будили бы себя каждый час впустую.
+            if await NotificationPoster.notificationsAllowed() {
+                // Выполнившаяся заявка потреблена системой: перезаявляем на
+                // следующий цикл, иначе фоновые проверки закончатся навсегда.
+                self.scheduleIfNeeded(force: true)
+            }
             complete(true)
         }
         task.expirationHandler = {
@@ -677,7 +700,11 @@ final class NotificationEngine {
             state.lastPostId = max(id, state.lastPostId)
         }
         if let post = posts.max(by: { postDateOrder($0.date) < postDateOrder($1.date) }), let key = postKey(post) {
-            state.lastPostKey = key
+            // Ключ не откатываем назад: иначе старый пост «затеняет» новые.
+            let previousOrder = postDateOrder(state.lastPostKey?.components(separatedBy: "|").last ?? "")
+            if postDateOrder(post.date) >= previousOrder {
+                state.lastPostKey = key
+            }
         }
     }
 
@@ -691,7 +718,9 @@ final class NotificationEngine {
     ) async {
         let scoped = NotificationStateStore(profileId: id)
         let now = Date()
-        let calendar = Calendar.current
+        // Даты кабинета григорианские: буддийский календарь устройства
+        // сломал бы месяц и диапазон истории.
+        let calendar = CabinetUIState.cabinetCalendar()
         let parts = calendar.dateComponents([.year, .month, .day], from: now)
         let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
         let millis = Int64(now.timeIntervalSince1970 * 1000)
@@ -732,6 +761,14 @@ final class NotificationEngine {
         let paymentItems = runPayments ? (try? await client.payments())?.items : nil
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
         if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
+            if dashboard.accounts.contains(where: {
+                !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && parseMoney($0.rent) == nil
+            }) {
+                // Сумму не проверить, но и «всё списано» утверждать нельзя:
+                // проверим в следующий раз, не ставя паузу до месяца.
+                return
+            }
             let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
             let decision = balanceDecision(
                 balance: parseMoney(dashboard.balance.balance),

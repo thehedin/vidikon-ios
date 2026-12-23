@@ -67,7 +67,8 @@ final class CabinetClient {
                     ("YII_CSRF_TOKEN", csrf),
                     ("yt0", "Enter"),
                 ],
-                referer: CabinetEndpoint.baseURL + "/"
+                referer: CabinetEndpoint.baseURL + "/",
+                tolerateAuthError: true
             )
         } catch is SessionExpiredError {
             // Кабинет отвечает 401 на неверные данные, а 401 со страницей
@@ -200,6 +201,8 @@ final class CabinetClient {
     }
 
     func continueWithCurrentPassword() async throws -> LoginResult {
+        // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
+        stateLock.withLock { cachedDashboard = nil }
         do {
             let board = try await dashboard()
             return .success(token: UUID().uuidString, balance: board.balance, accounts: board.accounts)
@@ -279,6 +282,8 @@ final class CabinetClient {
     }
 
     func payments(from: String? = nil, to: String? = nil) async throws -> PaymentsResponse {
+        // История запрашивается и после зачисления: кэш кабинета устарел.
+        stateLock.withLock { cachedDashboard = nil }
         let history = try await fetch(historyURL("/api.php?r=payment/history", from: from, to: to))
         if looksLikeLogin(history) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(history)
@@ -301,6 +306,8 @@ final class CabinetClient {
      * полный payments() тянет ещё и историю обещанных платежей.
      */
     func paymentHistory() async throws -> [Payment] {
+        // История запрашивается и после зачисления: кэш кабинета устарел.
+        stateLock.withLock { cachedDashboard = nil }
         let history = try await fetch("/api.php?r=payment/history")
         if looksLikeLogin(history) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(history)
@@ -754,7 +761,8 @@ final class CabinetClient {
         fields: [(String, String)],
         referer: String? = nil,
         ajax: Bool = false,
-        gateway: Bool = false
+        gateway: Bool = false,
+        tolerateAuthError: Bool = false
     ) async throws -> CabinetPage {
         try await exchange(
             path: path,
@@ -762,7 +770,8 @@ final class CabinetClient {
             body: formBody(fields),
             referer: referer,
             ajax: ajax,
-            gateway: gateway
+            gateway: gateway,
+            tolerateAuthError: tolerateAuthError
         )
     }
 
@@ -772,7 +781,8 @@ final class CabinetClient {
         body: Data?,
         referer: String?,
         ajax: Bool,
-        gateway: Bool
+        gateway: Bool,
+        tolerateAuthError: Bool = false
     ) async throws -> CabinetPage {
         guard var current = cabinetURL(path) else {
             throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
@@ -832,6 +842,13 @@ final class CabinetClient {
             }
             let html = decodeBody(response.data, response: response.http)
             if !(200..<300).contains(code) {
+                // Неверные данные входа: кабинет отвечает 401 страницей входа.
+                // Отдаём её вызывающему, чтобы показать капчу или текст ошибки,
+                // а не прятать под общим «сессия истекла».
+                if tolerateAuthError, (401...403).contains(code),
+                   looksLikeLogin(CabinetPage(html: html, url: response.url.absoluteString)) {
+                    return CabinetPage(html: html, url: response.url.absoluteString)
+                }
                 // 401/403 со страницей смены пароля: отдаём реальную форму и
                 // токен, а не теряем их в общем httpError.
                 if (401...403).contains(code) {

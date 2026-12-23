@@ -135,10 +135,18 @@ struct VidikonRoot: View {
                 // Переключение может оказаться занятым (например, идёт загрузка
                 // после автологина): повторяем до реального старта сессии.
                 let switchDeadline = Date().addingTimeInterval(15)
+                var attempts = 0
                 while !Task.isCancelled, Date() < switchDeadline {
-                    if model.switchProfile(id: profileId, silent: true) { break }
                     if model.state.activeProfileId == profileId { break }
                     if model.state.pendingToken != nil { break }
+                    if model.state.profileBusy {
+                        // Переключение уже идёт: дождёмся его конца.
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        continue
+                    }
+                    if attempts >= 2 { break }
+                    attempts += 1
+                    _ = model.switchProfile(id: profileId, silent: true)
                     try? await Task.sleep(nanoseconds: 200_000_000)
                 }
             }
@@ -157,6 +165,11 @@ struct VidikonRoot: View {
         }
         .onChange(of: model.security.enabled) { enabled in
             if !enabled && !model.security.corrupted { lock.unlock() }
+        }
+        .onChange(of: model.security.corrupted) { corrupted in
+            // Повторное чтение после сбоя: защиты нет — снимаем замок, иначе
+            // останется LockScreen без валидного PIN.
+            if !corrupted && !model.security.enabled { lock.unlock() }
         }
         .onChange(of: model.state.wipeRecovered) { recovered in
             if recovered { model.refreshSecurity() }

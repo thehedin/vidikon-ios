@@ -25,6 +25,11 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
+        // Только обычный тап: dismiss/clear не должны открывать вкладку.
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            completionHandler()
+            return
+        }
         let info = response.notification.request.content.userInfo
         let tab = info[NotificationPoster.openTab] as? String
         let profileId = info[NotificationPoster.profileId] as? String

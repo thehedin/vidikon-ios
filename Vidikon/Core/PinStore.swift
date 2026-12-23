@@ -47,9 +47,12 @@ final class PinStore {
         }
         // Непустая, но не декодируемая запись (или чужой kdf) = тот же
         // самозамок без входа: verify такое всё равно не примет.
+        let salt = Data(base64Encoded: record.salt)
+        let hash = Data(base64Encoded: record.hash)
+        // Неверная длина = запись не от того формата: вход по ней всё равно
+        // невозможен, лучше показать экран сброса, чем мёртвый замок.
         let hasPin = record.kdf == "PBKDF2WithHmacSHA256" &&
-            Data(base64Encoded: record.salt)?.isEmpty == false &&
-            Data(base64Encoded: record.hash)?.isEmpty == false
+            salt?.count == saltLength && hash?.count == keyLength
         if record.enabled && !hasPin { return SecuritySettings(corrupted: true) }
         return SecuritySettings(
             enabled: record.enabled,
@@ -80,6 +83,8 @@ final class PinStore {
     func verify(pin: String) -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
+        // Неформатный PIN не может быть верным, но и лимит на него не тратим.
+        guard Self.isValidPin(pin) else { return false }
         // После серии ошибок проверку приостанавливаем: 4 цифры слишком легко
         // перебрать, а PBKDF2 не запускаем вовсе, пока действует пауза.
         if Date() < Self.storedBlockedUntil() { return false }
@@ -156,7 +161,9 @@ final class PinStore {
     }
 
     static func isValidPin(_ pin: String) -> Bool {
-        pin.count == 4 && pin.allSatisfy(\.isNumber) && pin.unicodeScalars.allSatisfy { ("0"..."9").contains(Character($0)) }
+        // Ровно 4 ASCII-цифры: NUL и прочие хитрые символы не пройдут, а
+        // hash() считает длину через strlen.
+        pin.utf8.count == 4 && pin.utf8.allSatisfy { (48...57).contains($0) }
     }
 
     private func writePin(_ pin: String, enabled: Bool) -> Bool {
@@ -172,9 +179,16 @@ final class PinStore {
         // Смена/установка PIN не должна молча снимать «Вход по Face ID»:
         // флаг наследуется от существующей записи, сбрасывает его только disable().
         var biometric = false
-        if case .found(let existingData) = KeychainStore.readDetailed(service: Self.service, account: account),
-           let existing = try? JSONDecoder().decode(PinRecord.self, from: existingData) {
-            biometric = existing.biometric
+        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        case .found(let existingData):
+            if let existing = try? JSONDecoder().decode(PinRecord.self, from: existingData) {
+                biometric = existing.biometric
+            }
+        case .missing:
+            break
+        case .failed:
+            // Не сбрасываем Face ID из-за временного сбоя Keychain: запись отклоняем.
+            return false
         }
         let record = PinRecord(
             enabled: enabled,
