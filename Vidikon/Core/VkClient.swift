@@ -66,7 +66,9 @@ final class VkClient {
     }
 
     func resolveLinks(_ posts: [VkPost]) async -> [VkPost] {
-        let targets = Array(Set(posts.flatMap { $0.links.map(\.url) }.filter(needsResolution))).prefix(20)
+        var seen = Set<String>()
+        let ordered = posts.flatMap { $0.links.map(\.url) }.filter { needsResolution($0) && seen.insert($0).inserted }
+        let targets = Array(ordered.prefix(20))
         if targets.isEmpty { return posts }
         var resolved: [String: String] = [:]
         await withTaskGroup(of: (String, String).self) { group in

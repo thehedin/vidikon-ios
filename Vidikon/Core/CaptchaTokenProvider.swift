@@ -66,8 +66,17 @@ final class CaptchaTokenProvider {
           window.__vidikonCaptchaError = null;
           try {
             var ids = Object.keys((window.___grecaptcha_cfg && window.___grecaptcha_cfg.clients) || {});
-            if (!ids.length) { window.__vidikonCaptchaError = 'no-widget'; return 'started'; }
-            grecaptcha.execute(Number(ids[0]), {action:'Form'}).then(
+            var sitekey = '';
+            var nodes = document.querySelectorAll('[data-sitekey]');
+            if (nodes.length) { sitekey = nodes[0].getAttribute('data-sitekey') || ''; }
+            var run = null;
+            if (ids.length && window.grecaptcha && typeof grecaptcha.execute === 'function') {
+              run = grecaptcha.execute(Number(ids[0]), {action:'Form'});
+            } else if (sitekey && window.grecaptcha && typeof grecaptcha.execute === 'function') {
+              run = grecaptcha.execute(sitekey, {action:'Form'});
+            }
+            if (!run) { window.__vidikonCaptchaError = 'no-widget'; return 'started'; }
+            Promise.resolve(run).then(
               function(token){ window.__vidikonCaptcha = token || ''; },
               function(error){ window.__vidikonCaptchaError = String(error); }
             ).catch(function(error){ window.__vidikonCaptchaError = String(error); });

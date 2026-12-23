@@ -51,6 +51,14 @@ struct ConnectClient {
     private static let begetChallengeCookie = "beget=begetok"
     /// Предел одного запроса к сайту провайдера.
     private static let requestTimeout: TimeInterval = 30
+    static let maxResponseBytes = 5 * 1024 * 1024
+    private static let maxBytes = maxResponseBytes
+    private static let allowedHost = "vidikon.tv"
+
+    static func isProviderHost(_ host: String) -> Bool {
+        let clean = host.lowercased()
+        return clean == allowedHost || clean == "www.\(allowedHost)"
+    }
     private static let browserUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
         "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -279,7 +287,9 @@ struct ConnectClient {
             return mocked
         }
         #endif
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await connectSession().data(for: request)
+        try rejectOversized(data)
+        try rejectForeignRedirect(response)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw ConnectError(message: "Сайт провайдера недоступен")
         }
@@ -323,7 +333,9 @@ struct ConnectClient {
             return mocked
         }
         #endif
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await connectSession().data(for: request)
+        try rejectOversized(data)
+        try rejectForeignRedirect(response)
         let body = String(data: data, encoding: .utf8) ?? ""
         // Челендж Beget приходит и с ошибочным кодом: его тело нужно
         // разобрать, а не превращать в «не удалось отправить».
@@ -333,5 +345,49 @@ struct ConnectClient {
             throw ConnectError(message: "Сайт провайдера недоступен (HTTP \(code))")
         }
         return body
+    }
+
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = requestTimeout
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieAcceptPolicy = .never
+        return URLSession(configuration: configuration, delegate: ConnectRedirectGuard.shared, delegateQueue: nil)
+    }()
+
+    private func connectSession() -> URLSession { Self.session }
+
+    private func rejectOversized(_ data: Data) throws {
+        if data.count > Self.maxBytes {
+            throw ConnectError(message: "Ответ сайта слишком большой")
+        }
+    }
+
+    private func rejectForeignRedirect(_ response: URLResponse) throws {
+        guard let host = response.url?.host?.lowercased() else { return }
+        if !Self.isProviderHost(host) {
+            throw ConnectError(message: "Сайт провайдера перенаправил на чужой адрес")
+        }
+    }
+}
+
+/// Редиректы только внутри vidikon.tv: чужой Location не открываем.
+private final class ConnectRedirectGuard: NSObject, URLSessionTaskDelegate {
+    static let shared = ConnectRedirectGuard()
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        let host = request.url?.host?.lowercased() ?? ""
+        if host == "vidikon.tv" || host == "www.vidikon.tv" {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
     }
 }
