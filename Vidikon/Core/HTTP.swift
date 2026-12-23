@@ -19,6 +19,8 @@ struct StoredCookie: Equatable {
     var secure: Bool
     /// Без атрибута Domain cookie host-only: только точный хост ответа.
     var hostOnly: Bool = false
+    /// Порядок создания: при равной длине path RFC 6265 просит более ранние cookie первыми.
+    var created: Date = Date()
 
     var key: String { "\(name)\u{0}\(normalizedDomain)\u{0}\(normalizedPath)\u{0}\(hostOnly ? "h" : "d")" }
 
@@ -36,6 +38,7 @@ struct StoredCookie: Equatable {
         if secure && url.scheme?.lowercased() != "https" { return false }
         if let expires, expires <= now { return false }
         let cookieDomain = normalizedDomain
+        if !hostOnly && isPublicCookieSuffix(cookieDomain) { return false }
         let hostMatches = hostOnly
             ? host == cookieDomain
             : (host == cookieDomain || host.hasSuffix("." + cookieDomain))
@@ -58,7 +61,11 @@ final class MemoryCookieJar {
         lock.lock()
         defer { lock.unlock() }
         for cookie in incoming {
-            cookies[cookie.key] = cookie
+            var stored = cookie
+            if let existing = cookies[cookie.key] {
+                stored.created = existing.created
+            }
+            cookies[cookie.key] = stored
         }
         _ = host
     }
@@ -74,7 +81,10 @@ final class MemoryCookieJar {
         for key in expired { cookies.removeValue(forKey: key) }
         return cookies.values
             .filter { $0.matches(url: url, now: now) }
-            .sorted { $0.path.count > $1.path.count }
+            .sorted {
+                if $0.path.count != $1.path.count { return $0.path.count > $1.path.count }
+                return $0.created < $1.created
+            }
     }
 
     func header(for url: URL, now: Date = Date()) -> String? {
@@ -111,6 +121,7 @@ func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
         let rawDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
         let domain = rawDomain.isEmpty ? fallbackHost : rawDomain
         let hostOnly = !setCookieHasDomainAttribute(value)
+        if !hostOnly && isPublicCookieSuffix(domain) { return nil }
         let path = cookie.path.isEmpty ? defaultCookiePath(for: url) : cookie.path
         return StoredCookie(
             name: cookie.name,
@@ -119,7 +130,8 @@ func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
             path: path,
             expires: cookie.expiresDate,
             secure: cookie.isSecure,
-            hostOnly: hostOnly
+            hostOnly: hostOnly,
+            created: Date()
         )
     }
 }
@@ -131,6 +143,16 @@ func defaultCookiePath(for url: URL) -> String {
     guard let slash = path.lastIndex(of: "/") else { return "/" }
     if slash == path.startIndex { return "/" }
     return String(path[..<slash])
+}
+
+/// Domain=tv / Domain=ru нельзя принимать: иначе cookie ушла бы на чужой хост той же зоны.
+func isPublicCookieSuffix(_ domain: String) -> Bool {
+    let clean = domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    if clean.isEmpty || !clean.contains(".") { return true }
+    let suffixes: Set<String> = [
+        "com.ru", "net.ru", "org.ru", "pp.ru", "msk.ru", "spb.ru",
+    ]
+    return suffixes.contains(clean)
 }
 
 func setCookieHasDomainAttribute(_ header: String) -> Bool {
@@ -402,8 +424,14 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
             return
         }
         if let error {
-            if let urlError = error as? URLError, urlError.code == .cancelled, state.data.count > state.maxBytes {
-                state.finish(.failure(CabinetFailure(message: "Ответ кабинета слишком большой")))
+            if let urlError = error as? URLError, urlError.code == .cancelled {
+                if state.data.count > state.maxBytes {
+                    state.finish(.failure(CabinetFailure(message: "Ответ кабинета слишком большой")))
+                    return
+                }
+                // Отмена Task приходит как URLError, а не CancellationError:
+                // иначе экран показал бы сетевую ошибку на штатной отмене.
+                state.finish(.failure(CancellationError()))
                 return
             }
             state.finish(.failure(error))
