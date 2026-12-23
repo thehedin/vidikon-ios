@@ -126,8 +126,14 @@ enum ProfileCodec {
 
 private func jsonString(_ value: Any?, trim: Bool) -> String? {
     guard let value, !(value is NSNull) else { return nil }
-    guard let text = value as? String else { return nil }
-    return trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+    if let text = value as? String {
+        return trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+    }
+    if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+        let text = number.stringValue
+        return trim ? text.trimmingCharacters(in: .whitespacesAndNewlines) : text
+    }
+    return nil
 }
 
 private func jsonInt(_ value: Any?) -> Int? {
