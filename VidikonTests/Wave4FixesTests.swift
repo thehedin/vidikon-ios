@@ -39,6 +39,24 @@ final class Wave4FixesTests: XCTestCase {
         XCTAssertEqual(memory.raw(ProfileStore.stateAccount), #"{"version":2,"profiles":[{"id":"bad"}]}"#)
     }
 
+    func testSuccessfulReadsDoNotRewriteBackup() {
+        let memory = Wave4MemoryProfileStorage()
+        let store = ProfileStore(storage: memory)
+        switch store.add(login: "kept", password: "secret") {
+        case .added:
+            break
+        default:
+            XCTFail("нужен здоровый профиль")
+        }
+        let backup = memory.raw(ProfileStore.backupAccount)
+        XCTAssertNotNil(backup)
+        _ = store.load()
+        _ = store.state()
+        _ = store.load()
+        XCTAssertEqual(memory.raw(ProfileStore.backupAccount), backup)
+        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), backup)
+    }
+
     func testHealthyEmptyReadDoesNotClobberBackupWithProfiles() {
         let memory = Wave4MemoryProfileStorage()
         let store = ProfileStore(storage: memory)
@@ -178,6 +196,18 @@ final class Wave4FixesTests: XCTestCase {
     func testVkWallWithoutCacheIsAParseFailure() {
         XCTAssertFalse(vkWallCachePresent("<html><body>empty</body></html>"))
         XCTAssertTrue(vkWallCachePresent("{\"apiPrefetchCache\":[]}"))
+    }
+
+    func testProfileSwitchClearsDataOnlyAfterSuccessfulLogin() {
+        XCTAssertFalse(profileSwitchClearsSubscriberData(loginSucceeded: false, persistSucceeded: true))
+        XCTAssertFalse(profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: false))
+        XCTAssertFalse(profileSwitchClearsSubscriberData(loginSucceeded: false, persistSucceeded: false))
+        XCTAssertTrue(profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true))
+    }
+
+    func testWipeClearsNewsTaskAndNotificationOpenPending() {
+        XCTAssertTrue(wipeClearsNewsTask())
+        XCTAssertTrue(wipeClearsNotificationOpenPending())
     }
 
     func testPrivacyCurtainCoversInactiveWhenPinEnabled() {
