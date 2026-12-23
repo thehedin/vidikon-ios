@@ -6,6 +6,20 @@ struct CabinetPage: Equatable {
     var url: String
 }
 
+/// 200 без Location: шлюз уводит meta-refresh на свою https-страницу.
+func paymentGatewayRefreshURL(_ html: String, base: URL) -> URL? {
+    guard let doc = Soup.parse(html) else { return nil }
+    guard let meta = doc.sel("meta[http-equiv]").first(where: {
+        $0.attrText("http-equiv").caseInsensitiveCompare("refresh") == .orderedSame
+    }) else { return nil }
+    let content = meta.attrText("content")
+    guard let raw = content.firstGroup(#"(?i)url\s*=\s*(.+)$"#) else { return nil }
+    var candidate = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if candidate.hasSuffix(";") { candidate.removeLast() }
+    candidate = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "'\" "))
+    return resolveRedirect(location: candidate, base: base)
+}
+
 func csrfFrom(_ html: String) -> String? {
     guard let doc = Soup.parse(html) else { return nil }
     let nodes = (try? doc.getElementsByAttributeValue("name", "YII_CSRF_TOKEN")) ?? Elements()
@@ -24,11 +38,19 @@ func normalizeAlert(_ text: String) -> String {
 
 func errorText(_ html: String) -> String? {
     guard let doc = Soup.parse(html) else { return nil }
-    // .page-message не берём: это общий баннер, в нём бывает и успех
-    // («тариф изменён»), а не только ошибка.
     for selector in [".alert-error", ".error", ".errorSummary"] {
         let text = normalizeAlert(doc.first(selector)?.textValue() ?? "")
         if !text.isEmpty { return text }
+    }
+    // .page-message бывает и успехом: берём только явный отказ.
+    let banner = normalizeAlert(doc.first(".page-message")?.textValue() ?? "")
+    if !banner.isEmpty {
+        let lower = banner.lowercased()
+        let failed = ["ошиб", "неверн", "не удалось", "нельзя", "отклон", "запрещ"]
+        let succeeded = ["успеш", "запланирован", "изменен", "изменён"]
+        if failed.contains(where: { lower.contains($0) }) && !succeeded.contains(where: { lower.contains($0) }) {
+            return banner
+        }
     }
     return nil
 }
@@ -301,7 +323,11 @@ func parseVoluntaryBlockPreview(_ html: String) -> VoluntaryBlockPreview? {
 
 func parseBalance(_ html: String) -> BalanceResponse {
     guard let doc = Soup.parse(html) else { return BalanceResponse() }
-    guard let node = doc.first(".balance-home") ?? doc.first(".content-balance .balance span") else {
+    guard let node = doc.first(".balance-home")
+            ?? doc.first(".content-balance .balance span")
+            ?? doc.first(".content-balance .balance")
+            ?? doc.first(".balance")
+    else {
         return BalanceResponse()
     }
     let raw = node.textValue().replacingOccurrences(of: "\u{00a0}", with: " ")
@@ -332,7 +358,12 @@ func parseAccountMeta(_ html: String) -> AccountMeta {
         return AccountMeta(agrmid: nil, url: nil, crf: nil)
     }
     let id = node.attrText("id")
-    let raw = id.contains("-") ? String(id.split(separator: "-").last ?? "") : nil
+    let raw: String?
+    if id.contains("-") {
+        raw = String(id.split(separator: "-").last ?? "")
+    } else {
+        raw = id
+    }
     let url = node.attrText("url")
     let crf = node.attrText("crf")
     return AccountMeta(
@@ -634,6 +665,9 @@ private func jsonString(_ value: Any?) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
+    if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+        return number.stringValue
+    }
     return nil
 }
 
@@ -684,7 +718,7 @@ func parseTariffOptions(_ html: String) -> [TariffOption] {
     for row in rows {
         guard let link = row.first("a[href*=tariffChanging]") else { continue }
         let href = link.attrText("href")
-        guard let tarid = href.firstGroup(#"tarid%5D=(\d+)"#) else { continue }
+        guard let tarid = href.firstGroup(#"tarid(?:%5D|\])=(\d+)"#) else { continue }
         guard let cells = try? row.select("td") else { continue }
         options.append(TariffOption(
             tarid: tarid,
