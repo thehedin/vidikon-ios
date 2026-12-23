@@ -51,6 +51,10 @@ actor SessionGate {
     }
 
     private var flights: [FlightKey: Flight] = [:]
+    /// Успешный повторный вход этой волны: запоздавший SessionExpired
+    /// запроса, начатого до входа, не должен логиниться второй раз и
+    /// стирать уже восстановленную сессию через clearSession.
+    private var lastSuccessAt: [FlightKey: Date] = [:]
 
     /// Единственный повторный вход на пару (клиент, поколение).
     /// Параллельные читатели того же ключа ждут тот же Task, а не логинятся
@@ -68,7 +72,6 @@ actor SessionGate {
         // акторе, а не в изоляции gate.
         perform: @escaping @MainActor () async throws -> LoginResult
     ) async throws {
-        _ = enteredAt
         let trimmed = login?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if trimmed.isEmpty || (password ?? "").isEmpty {
             throw SessionExpiredError()
@@ -76,6 +79,11 @@ actor SessionGate {
         let key = FlightKey(client: ObjectIdentifier(client), generation: generation)
         if let existing = flights[key] {
             try await join(existing.task)
+            return
+        }
+        // Запрос начался до уже завершённого успешного входа той же волны:
+        // сессия восстановлена, второй login с clearSession не нужен.
+        if let successAt = lastSuccessAt[key], successAt >= enteredAt {
             return
         }
         let id = UUID()
@@ -96,6 +104,7 @@ actor SessionGate {
                 case .failure:
                     throw SessionExpiredError()
                 }
+                await self.markSuccess(key: key)
                 await self.finish(key: key, id: id)
             } catch {
                 // Запись снимаем и при ошибке, и при отмене владельца: иначе
@@ -125,6 +134,13 @@ actor SessionGate {
     private func finish(key: FlightKey, id: UUID) {
         if flights[key]?.id == id {
             flights[key] = nil
+        }
+    }
+
+    private func markSuccess(key: FlightKey) {
+        lastSuccessAt[key] = Date()
+        lastSuccessAt = lastSuccessAt.filter { item in
+            item.key.client != key.client || item.key.generation == key.generation
         }
     }
 }
