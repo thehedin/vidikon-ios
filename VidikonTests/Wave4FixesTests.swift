@@ -1,0 +1,217 @@
+import XCTest
+@testable import Vidikon
+
+final class Wave4FixesTests: XCTestCase {
+    func testNotificationSwitchStopsAfterSharedAttemptCap() {
+        XCTAssertTrue(NotificationSwitchPolicy.canAttempt(attempts: 2))
+        XCTAssertFalse(NotificationSwitchPolicy.canAttempt(attempts: 3))
+        XCTAssertTrue(NotificationSwitchPolicy.cooldownActive(lastAttempt: Date(), now: Date()))
+        XCTAssertFalse(
+            NotificationSwitchPolicy.cooldownActive(
+                lastAttempt: Date(timeIntervalSinceNow: -2),
+                now: Date()
+            )
+        )
+    }
+
+    func testEmptyProfileBlobIsDamagedWhileMissingStaysEmpty() {
+        XCTAssertFalse(ProfileCodec.inspect(nil).damaged)
+        XCTAssertTrue(ProfileCodec.inspect("").damaged)
+        XCTAssertTrue(ProfileCodec.inspect("  ").damaged)
+    }
+
+    func testAcceptSurvivingRefusesEmptyRemainderAndKeepsBackup() {
+        let memory = Wave4MemoryProfileStorage()
+        let store = ProfileStore(storage: memory)
+        switch store.add(login: "kept", password: "secret") {
+        case .added:
+            break
+        default:
+            XCTFail("нужен здоровый профиль для backup")
+        }
+        _ = store.load()
+        let backup = memory.raw(ProfileStore.backupAccount)
+        XCTAssertNotNil(backup)
+        memory.put(#"{"version":2,"profiles":[{"id":"bad"}]}"#, account: ProfileStore.stateAccount)
+        XCTAssertEqual(store.load()?.damaged, true)
+        XCTAssertNil(store.acceptSurviving())
+        XCTAssertEqual(memory.raw(ProfileStore.backupAccount), backup)
+        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), #"{"version":2,"profiles":[{"id":"bad"}]}"#)
+    }
+
+    func testHealthyEmptyReadDoesNotClobberBackupWithProfiles() {
+        let memory = Wave4MemoryProfileStorage()
+        let store = ProfileStore(storage: memory)
+        switch store.add(login: "kept", password: "secret") {
+        case .added:
+            break
+        default:
+            XCTFail("нужен здоровый профиль")
+        }
+        _ = store.load()
+        let backup = memory.raw(ProfileStore.backupAccount)
+        memory.put(ProfileCodec.encode(ProfileState()), account: ProfileStore.stateAccount)
+        let loaded = store.load()
+        XCTAssertEqual(loaded?.damaged, false)
+        XCTAssertEqual(loaded?.state.profiles.isEmpty, true)
+        XCTAssertEqual(memory.raw(ProfileStore.backupAccount), backup)
+    }
+
+    func testMigrationKeepsVersion1BlobInBackup() {
+        let memory = Wave4MemoryProfileStorage()
+        let store = ProfileStore(storage: memory)
+        let raw = #"{"version":1,"activeId":"id-1","profiles":[{"id":"id-1","login":"legacy","password":"secret"}]}"#
+        memory.put(raw, account: ProfileStore.stateAccount)
+        XCTAssertEqual(store.load()?.damaged, false)
+        XCTAssertEqual(ProfileCodec.inspect(memory.raw(ProfileStore.backupAccount)).state.profiles.map(\.login), ["legacy"])
+        XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), ProfileCodec.version)
+    }
+
+    func testUnreadableLoadStaysDamagedWithoutPretendingEmpty() {
+        let load = ProfileStore.unreadableLoad()
+        XCTAssertTrue(load.damaged)
+        XCTAssertTrue(load.state.profiles.isEmpty)
+        XCTAssertFalse(load.canRollback)
+    }
+
+    func testStatusBarHookDoesNotSwapImplementations() {
+        XCTAssertFalse(CabinetStatusBarHook.usesImplementationSwap())
+    }
+
+    func testPaymentResultRequiresSamePendingStamp() {
+        XCTAssertTrue(paymentResultStillApplies(
+            capturedStartedAt: 10,
+            currentStartedAt: 10,
+            credited: false,
+            epochCurrent: true
+        ))
+        XCTAssertFalse(paymentResultStillApplies(
+            capturedStartedAt: 10,
+            currentStartedAt: 11,
+            credited: false,
+            epochCurrent: true
+        ))
+        XCTAssertFalse(paymentResultStillApplies(
+            capturedStartedAt: 10,
+            currentStartedAt: 10,
+            credited: false,
+            epochCurrent: false
+        ))
+        XCTAssertTrue(paymentResultStillApplies(
+            capturedStartedAt: 10,
+            currentStartedAt: 0,
+            credited: true,
+            epochCurrent: true
+        ))
+        XCTAssertTrue(reauthMayPublishPendingChange(capturedGeneration: 4, currentGeneration: 4))
+        XCTAssertFalse(reauthMayPublishPendingChange(capturedGeneration: 4, currentGeneration: 5))
+    }
+
+    func testPinIterationsRejectTrapAndUnboundedRounds() {
+        XCTAssertEqual(PinStore.allowedIterations(120_000), 120_000)
+        XCTAssertNil(PinStore.allowedIterations(1))
+        XCTAssertNil(PinStore.allowedIterations(-1))
+        XCTAssertNil(PinStore.allowedIterations(Int(UInt32.max)))
+        XCTAssertNil(PinStore.allowedIterations(2_000_000))
+        XCTAssertNotNil(PinStore.allowedIterations(nil))
+    }
+
+    func testUnparsedBalanceStillAdvancesCheckStamp() {
+        XCTAssertTrue(balanceCheckShouldAdvance(parsedBalance: false, parsedRent: true))
+        XCTAssertTrue(balanceCheckShouldAdvance(parsedBalance: true, parsedRent: false))
+        let merged = mergedSeenPaymentKeys(planned: ["a"], current: ["b"], known: ["a", "b"])
+        XCTAssertEqual(merged, ["a", "b"])
+    }
+
+    func testTariffUnchangedTextIsNotSuccess() {
+        XCTAssertFalse(tariffChangeSucceeded(
+            "<html><body><div class=\"page-message\">Тариф не изменён</div></body></html>",
+            url: "https://cabinet.vidikon.tv/api.php?r=internet/tariffChanging&step=4"
+        ))
+        XCTAssertFalse(tariffChangeSucceeded(
+            "<html><body><div class=\"alert\">Тариф не изменен</div></body></html>",
+            url: "https://cabinet.vidikon.tv/api.php?r=internet/tariffChanging&step=4"
+        ))
+        XCTAssertTrue(tariffChangeSucceeded(
+            "<html><body><div class=\"alert alert-success\">Тариф успешно изменён</div></body></html>",
+            url: "https://cabinet.vidikon.tv/api.php?r=internet/tariffChanging"
+        ))
+    }
+
+    func testConnectLimitAppliesBeforeFullBuffer() {
+        XCTAssertFalse(connectResponseExceedsLimit(ConnectClient.maxResponseBytes))
+        XCTAssertTrue(connectResponseExceedsLimit(ConnectClient.maxResponseBytes + 1))
+    }
+
+    func testSetCookieSplitWithoutAttributes() {
+        let parts = splitSetCookieHeader("a=1, b=2")
+        XCTAssertEqual(parts, ["a=1", "b=2"])
+        let kept = splitSetCookieHeader("sid=abc,def")
+        XCTAssertEqual(kept, ["sid=abc,def"])
+    }
+
+    func testDecodeBodyReadsBOMAndMetaCharset() {
+        var bom = Data([0xEF, 0xBB, 0xBF])
+        bom.append(Data("привет".utf8))
+        let utf = HTTPURLResponse(
+            url: URL(string: "https://cabinet.vidikon.tv/")!,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "text/html"]
+        )!
+        XCTAssertEqual(decodeBody(bom, response: utf), "привет")
+        XCTAssertEqual(charsetFromBOM(bom), "utf-8")
+        let meta = Data("<html><meta charset=\"windows-1251\"><body>тест".utf8)
+        XCTAssertEqual(charsetFromHTMLMeta(meta), "windows-1251")
+        let cp1251 = "тест".data(using: .windowsCP1251)!
+        var html = Data("<html><meta charset=windows-1251><body>".utf8)
+        html.append(cp1251)
+        XCTAssertEqual(decodeBody(html, response: utf), "<html><meta charset=windows-1251><body>тест")
+    }
+
+    func testMarketRejectsHTMLOnHTTP200() {
+        XCTAssertFalse(marketResponseLooksLikeJSON("<html>login</html>"))
+        XCTAssertTrue(marketResponseLooksLikeJSON(#"{"response":{"items":[]}}"#))
+        XCTAssertTrue(marketResponseLooksLikeJSON(#"{"error":{"error_code":5}}"#))
+    }
+
+    func testVkWallWithoutCacheIsAParseFailure() {
+        XCTAssertFalse(vkWallCachePresent("<html><body>empty</body></html>"))
+        XCTAssertTrue(vkWallCachePresent("{\"apiPrefetchCache\":[]}"))
+    }
+
+    func testPrivacyCurtainCoversInactiveWhenPinEnabled() {
+        XCTAssertTrue(privacyCurtainVisible(sceneActive: false, pinEnabled: true, corrupted: false))
+        XCTAssertTrue(privacyCurtainVisible(sceneActive: false, pinEnabled: false, corrupted: true))
+        XCTAssertFalse(privacyCurtainVisible(sceneActive: true, pinEnabled: true, corrupted: false))
+        XCTAssertFalse(privacyCurtainVisible(sceneActive: false, pinEnabled: false, corrupted: false))
+    }
+}
+
+private final class Wave4MemoryProfileStorage: ProfileBlobStorage {
+    private var items: [String: Data] = [:]
+
+    func write(account: String, data: Data) -> Bool {
+        items[account] = data
+        return true
+    }
+
+    func readDetailed(account: String) -> KeychainStore.ReadResult {
+        if let data = items[account] { return .found(data) }
+        return .missing
+    }
+
+    func delete(account: String) -> Bool {
+        items.removeValue(forKey: account)
+        return true
+    }
+
+    func raw(_ account: String) -> String? {
+        guard let data = items[account] else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func put(_ raw: String, account: String) {
+        items[account] = Data(raw.utf8)
+    }
+}
