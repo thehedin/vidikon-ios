@@ -2193,7 +2193,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // Повторный вход выполняется только с сохранённой парой. Сетевой
             // сбой доходит до UI как обычная ошибка — экран входа из-за плохой
             // связи не открываем. Отказ кабинета по паре закрывает сессию.
-            try await gate.reauthenticate(login: state.sessionLogin, password: state.sessionPassword) {
+            try await gate.reauthenticate(
+                client: active,
+                generation: generation,
+                login: state.sessionLogin,
+                password: state.sessionPassword
+            ) {
                 let outcome = try await active.login(
                     login: self.state.sessionLogin ?? "",
                     password: self.state.sessionPassword ?? ""
