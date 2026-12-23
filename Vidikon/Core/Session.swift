@@ -38,7 +38,9 @@ actor SessionGate {
         enteredAt: Date = Date(),
         login: String?,
         password: String?,
-        perform: @escaping () async throws -> LoginResult
+        // Замыкание пишет @MainActor-состояние: исполнять его нужно на главном
+        // акторе, а не в изоляции gate.
+        perform: @escaping @MainActor () async throws -> LoginResult
     ) async throws {
         _ = enteredAt
         let trimmed = login?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

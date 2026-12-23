@@ -393,6 +393,10 @@ struct TariffChangeConfirmView: View {
                 if model.state.tariffChangeBusy && model.state.tariffChangeInfo == nil {
                     Text("Готовим форму смены тарифа…")
                     ProgressView()
+                } else if model.state.tariffChangeInfo == nil, let message = model.state.tariffChangeMessage {
+                    // Ошибка загрузки: раньше сообщение было спрятано внутри
+                    // `if let info` и экран оставался пустым.
+                    Text(message).foregroundStyle(VidikonPalette.error)
                 }
                 if let info = model.state.tariffChangeInfo {
                     Text("Внимание! Смена тарифного плана разрешена не ранее 1-го числа следующего календарного месяца после последней запланированной смены тарифа!")
