@@ -80,5 +80,6 @@ schemes:
         VidikonTests: [test]
     test:
       targets:
+        # UI-тесты (скриншоты) в CI не гоняем: они пока не нужны и требуют
+        # доступного Keychain/симулятора. Запускаются локально вручную.
         - VidikonTests
-        - VidikonUITests

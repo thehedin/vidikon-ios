@@ -27,6 +27,12 @@ final class PinStore {
     }
 
     func settings() -> SecuritySettings {
+        #if DEBUG
+        // Демо-режим скриншотов: Keychain в UI-тестах недоступен, и
+        // fail-closed замок перекрыл бы весь интерфейс. Только DEBUG + явный
+        // launch-argument, в обычной сборке ветки нет.
+        if DemoMode.isEnabled { return SecuritySettings() }
+        #endif
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
         // Сбой Keychain ≠ «PIN не задан»: fail-closed, иначе замок молча снялся бы.
