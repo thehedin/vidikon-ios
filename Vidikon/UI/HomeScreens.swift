@@ -140,7 +140,7 @@ struct HomeView: View {
         .onAppear {
             // После входа loadAll уже запущен: повторный вызов из onAppear
             // дублировал бы все запросы кабинета. Догружаем только пустой экран.
-            if model.state.payments.isEmpty && model.state.accounts.isEmpty {
+            if !model.state.loading, model.state.payments.isEmpty && model.state.accounts.isEmpty {
                 model.loadAll()
             }
         }
@@ -855,14 +855,17 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     private var view: WKWebView?
     private var loadedProfileKey: String?
     private let form = URL(string: "https://vidikon.tv/pismo/")!
+    /// Отдельный store на жизнь кабинета: не делим default с окном оплаты.
+    private let dataStore = WKWebsiteDataStore.nonPersistent()
 
     func ensure(profileKey: String?) -> WKWebView {
         if let existing = view {
             if loadedProfileKey != profileKey {
                 // Черновик, история и cookies прежнего абонента не должны
-                // достаться новому: чистим и загружаем форму заново.
-                clear(existing)
-                load(existing, profileKey: profileKey)
+                // достаться новому: чистим и только потом грузим форму.
+                clear(existing) { [weak self] in
+                    self?.load(existing, profileKey: profileKey)
+                }
             }
             // onPageFinished при возврате на вкладку не будет: пересчитываем
             // историю назад при каждом показе.
@@ -870,10 +873,9 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
             return existing
         }
         let configuration = WKWebViewConfiguration()
-        // Хранилище — как в Android-версии, постоянное: чат-виджет поддержки
-        // в эфемерном хранилище зависал на загрузке. Персональные данные
-        // формы стираются при выходе из кабинета (см. destroy()).
-        configuration.websiteDataStore = .default()
+        // Своё хранилище, не default(): clear() асинхронный и иначе пересекался
+        // бы с cookies оплаты и других WebView того же процесса.
+        configuration.websiteDataStore = dataStore
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         // window.open() и target=_blank должны работать, как в Android-версии:
         // там окна отключены и запрос грузится в тот же WebView (а фильтр
@@ -911,7 +913,7 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     func destroy() {
         guard let view else { return }
         view.stopLoading()
-        clear(view)
+        clear(view, completion: nil)
         view.removeFromSuperview()
         view.navigationDelegate = nil
         self.view = nil
@@ -932,13 +934,15 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         if canGoBack != current { canGoBack = current }
     }
 
-    private func clear(_ view: WKWebView) {
+    private func clear(_ view: WKWebView, completion: (() -> Void)?) {
         view.stopLoading()
-        view.configuration.websiteDataStore.removeData(
+        view.evaluateJavaScript("document.body.innerHTML=''", completionHandler: nil)
+        dataStore.removeData(
             ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
             modifiedSince: .distantPast
-        ) {}
-        view.evaluateJavaScript("document.body.innerHTML=''", completionHandler: nil)
+        ) {
+            completion?()
+        }
     }
 
     private func isSupportForm(_ url: URL) -> Bool {
