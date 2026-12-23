@@ -66,7 +66,7 @@ final class VkClient {
     }
 
     func resolveLinks(_ posts: [VkPost]) async -> [VkPost] {
-        let targets = Array(Set(posts.flatMap { $0.links.map(\.url) }.filter(needsResolution))).prefix(20)
+        let targets = orderedVkResolutionTargets(posts.flatMap { $0.links.map(\.url) }, needsResolution: needsResolution)
         if targets.isEmpty { return posts }
         var resolved: [String: String] = [:]
         await withTaskGroup(of: (String, String).self) { group in
@@ -348,6 +348,17 @@ final class VkClient {
         }
         return number.int64Value
     }
+}
+
+/// Ссылки для resolve идут в порядке ленты, без случайного порядка Set.
+func orderedVkResolutionTargets(
+    _ urls: [String],
+    needsResolution: (String) -> Bool,
+    limit: Int = 20
+) -> [String] {
+    var seen = Set<String>()
+    let ordered = urls.filter { needsResolution($0) && seen.insert($0).inserted }
+    return Array(ordered.prefix(limit))
 }
 
 /// Gson в lenient-режиме принимает целые с ведущими нулями (`000`). JSONSerialization — нет.

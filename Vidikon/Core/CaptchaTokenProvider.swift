@@ -66,8 +66,17 @@ final class CaptchaTokenProvider {
           window.__vidikonCaptchaError = null;
           try {
             var ids = Object.keys((window.___grecaptcha_cfg && window.___grecaptcha_cfg.clients) || {});
-            if (!ids.length) { window.__vidikonCaptchaError = 'no-widget'; return 'started'; }
-            grecaptcha.execute(Number(ids[0]), {action:'Form'}).then(
+            var sitekey = '';
+            var nodes = document.querySelectorAll('[data-sitekey]');
+            if (nodes.length) { sitekey = nodes[0].getAttribute('data-sitekey') || ''; }
+            var run = null;
+            if (ids.length && window.grecaptcha && typeof grecaptcha.execute === 'function') {
+              run = grecaptcha.execute(Number(ids[0]), {action:'Form'});
+            } else if (sitekey && window.grecaptcha && typeof grecaptcha.execute === 'function') {
+              run = grecaptcha.execute(sitekey, {action:'Form'});
+            }
+            if (!run) { window.__vidikonCaptchaError = 'no-widget'; return 'started'; }
+            Promise.resolve(run).then(
               function(token){ window.__vidikonCaptcha = token || ''; },
               function(error){ window.__vidikonCaptchaError = String(error); }
             ).catch(function(error){ window.__vidikonCaptchaError = String(error); });
@@ -133,6 +142,13 @@ final class CaptchaTokenProvider {
         let script = "typeof grecaptcha !== 'undefined' && window.___grecaptcha_cfg !== undefined && Object.keys(window.___grecaptcha_cfg.clients).length > 0"
         guard let result = try? await view.evaluateJavaScript(script) else { return false }
         return (result as? Bool) ?? false
+    }
+
+    /// v3: сначала виджет Elementor, иначе sitekey со страницы.
+    nonisolated static func captchaExecuteMode(widgetCount: Int, siteKey: String?) -> String {
+        if widgetCount > 0 { return "widget" }
+        if let siteKey, !siteKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "sitekey" }
+        return "none"
     }
 
     /** Ответ evaluateJavaScript — строка JSON внутри строки. */

@@ -1,5 +1,6 @@
 import LocalAuthentication
 import SwiftUI
+import UIKit
 import UserNotifications
 
 struct PaymentFormView: View {
@@ -523,6 +524,9 @@ struct NotificationSettingsView: View {
                                         var next = preferences
                                         next.master = true
                                         model.saveNotificationPreferences(next)
+                                    } else if notificationMasterDeniedOpensSettings(granted: granted),
+                                              let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                                        await UIApplication.shared.open(url)
                                     }
                                     systemEnabled = await NotificationPoster.notificationsAllowed()
                                 }
@@ -713,6 +717,7 @@ struct PinSettingsView: View {
     @State private var biometricAvailable = false
     @State private var entry = ""
     @State private var step = 0
+    @State private var pinTask: Task<Void, Never>?
 
     /// Версия для быстрой проверки, какая сборка стоит на устройстве.
     private static var versionLine: String {
@@ -786,7 +791,7 @@ struct PinSettingsView: View {
                     .contentShape(Rectangle())
                     .padding(.horizontal, -16)
                     .ignoresSafeArea()
-                    .onTapGesture { dialog = nil }
+                    .onTapGesture { cancelPinDialog() }
                     .accessibilityLabel("Закрыть")
             }
             if let item = dialog {
@@ -821,7 +826,7 @@ struct PinSettingsView: View {
                     .font(.footnote)
                     .multilineTextAlignment(.center)
                 HStack(spacing: 12) {
-                    Button { dialog = nil } label: {
+                    Button { cancelPinDialog() } label: {
                         Text("Отмена").frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
@@ -850,7 +855,7 @@ struct PinSettingsView: View {
                 // четыре цифры подтверждаются сами, без кнопки.
                 PinPad { appendDigit($0) } onDelete: { deleteDigit() }
                 // Единственная кнопка, по центру.
-                Button("Отмена") { dialog = nil }
+                Button("Отмена") { cancelPinDialog() }
                     .buttonStyle(.bordered)
             }
         }
@@ -883,10 +888,12 @@ struct PinSettingsView: View {
             if busy { return }
             busy = true
             let code = current
-            Task {
+            pinTask?.cancel()
+            pinTask = Task {
                 // PBKDF2 на 120 000 итераций не должен подвешивать UI.
                 let ok = await Task.detached { PinStore().verify(pin: code) }.value
                 let wait = await Task.detached { PinStore().lockoutRemaining() }.value
+                guard pinDialogResultApplies(cancelled: Task.isCancelled) else { return }
                 busy = false
                 if ok {
                     onAuthenticated(item)
@@ -934,7 +941,15 @@ struct PinSettingsView: View {
         }
     }
 
+    private func cancelPinDialog() {
+        pinTask?.cancel()
+        pinTask = nil
+        busy = false
+        dialog = nil
+    }
+
     private func open(_ item: PinDialog) {
+        pinTask?.cancel()
         dialog = item
         entry = ""
         step = 0

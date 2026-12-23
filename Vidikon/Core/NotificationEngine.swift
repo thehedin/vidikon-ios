@@ -147,6 +147,17 @@ func matchPendingPayment(
  * не отбрасываем: лучше не показать ложное зачисление, чем потерять реальный
  * платёж.
  */
+func unparsedRentSkipsBalanceOnly(_ accounts: [ServiceAccount]) -> Bool {
+    accounts.contains {
+        !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && parseMoney($0.rent) == nil
+    }
+}
+
+func notificationScheduleFlagsAfterCancel() -> (submittedThisLaunch: Bool, cancelRequested: Bool) {
+    (false, true)
+}
+
 func paymentIsCredited(_ status: String?) -> Bool {
     let value = status?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     if value.isEmpty { return true }
@@ -301,6 +312,33 @@ enum NotificationPoster {
     static let tabNews = "news"
     static let tabPayments = "payments"
     static let tabBalance = "balance"
+    static let newsCategory = "vidikon_news"
+    static let billingCategory = "vidikon_billing"
+
+    /// Категории с placeholder: при скрытых превью система показывает
+    /// общий текст, а не сумму, адрес и договор.
+    static func previewCategories() -> Set<UNNotificationCategory> {
+        [
+            UNNotificationCategory(
+                identifier: newsCategory,
+                actions: [],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Новости сообщества «Видикон»",
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: billingCategory,
+                actions: [],
+                intentIdentifiers: [],
+                hiddenPreviewsBodyPlaceholder: "Откройте Видикон, чтобы увидеть подробности",
+                options: []
+            ),
+        ]
+    }
+
+    static func registerPreviewCategories() {
+        UNUserNotificationCenter.current().setNotificationCategories(previewCategories())
+    }
 
     static func requestPermissionFromUser() async -> Bool {
         let center = UNUserNotificationCenter.current()
@@ -433,7 +471,10 @@ enum NotificationPoster {
         var info: [String: Any] = [openTab: tab]
         if let profileId { info[Self.profileId] = profileId }
         content.userInfo = info
-        content.threadIdentifier = tab == tabNews ? "vidikon_news" : "vidikon_billing"
+        content.threadIdentifier = tab == tabNews ? newsCategory : billingCategory
+        content.categoryIdentifier = tab == tabNews ? newsCategory : billingCategory
+        // subtitle виден и при скрытых превью на части версий: общий текст
+        // оставляем только как запасной, тело прячет placeholder категории.
         content.subtitle = publicText
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         do {
@@ -520,7 +561,9 @@ final class NotificationEngine {
         defer { VidikonLocks.schedule.unlock() }
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.refreshId)
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: SyncSchedule.processingId)
-        Self.cancelRequested = true
+        let flags = notificationScheduleFlagsAfterCancel()
+        Self.cancelRequested = flags.cancelRequested
+        Self.submittedThisLaunch = flags.submittedThisLaunch
     }
 
     private func hasSubscribers() -> Bool {
@@ -808,54 +851,51 @@ final class NotificationEngine {
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
         if Task.isCancelled { return }
         if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
-            if dashboard.accounts.contains(where: {
-                !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && parseMoney($0.rent) == nil
-            }) {
+            if unparsedRentSkipsBalanceOnly(dashboard.accounts) {
                 // Сумму не проверить, но и «всё списано» утверждать нельзя:
-                // проверим в следующий раз, не ставя паузу до месяца.
-                return
-            }
-            let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
-            let decision = balanceDecision(
-                balance: parseMoney(dashboard.balance.balance),
-                rents: rents,
-                payments: monthPayments,
-                day: parts.day ?? 0,
-                month: parts.month ?? 0,
-                year: parts.year ?? 0,
-                cycle: scoped.balanceNotifiedCycle,
-                notified: scoped.notifiedInsufficient
-            )
-            var shown = false
-            if decision.shortfall != nil {
-                if Task.isCancelled { return }
-                shown = await NotificationPoster.showInsufficientFunds(
-                    profileId: id,
-                    contract: contract,
-                    address: address,
-                    shortfall: decision.shortfall!
+                // баланс проверим позже. Платежи этот отказ не блокирует.
+            } else {
+                let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
+                let decision = balanceDecision(
+                    balance: parseMoney(dashboard.balance.balance),
+                    rents: rents,
+                    payments: monthPayments,
+                    day: parts.day ?? 0,
+                    month: parts.month ?? 0,
+                    year: parts.year ?? 0,
+                    cycle: scoped.balanceNotifiedCycle,
+                    notified: scoped.notifiedInsufficient
                 )
-            }
-            let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
-            VidikonLocks.notifications.withLock {
-                // Перепроверка уже под локом: пока шли запросы, профиль могли
-                // удалить или начать полный выход.
-                if mayTouchState(profileId: id) {
-                    // Метка времени — при успешно полученных данных, независимо
-                    // от того, удалось ли показать баннер (иначе кабинет
-                    // перезаходился бы при каждом BG-запуске).
-                    // Маркер добавляется только если уведомление реально показано.
-                    scoped.notifiedInsufficient = shown
-                        ? decision.notified
-                        : decision.notified.subtracting([marker])
-                    // Пауза до следующего месяца только если предупреждение
-                    // реально показано (или проверять больше нечего): неудачный
-                    // показ не должен глушить баланс на весь месяц.
-                    if decision.shortfall == nil || shown {
-                        scoped.balanceNotifiedCycle = decision.cycle
+                var shown = false
+                if decision.shortfall != nil {
+                    if Task.isCancelled { return }
+                    shown = await NotificationPoster.showInsufficientFunds(
+                        profileId: id,
+                        contract: contract,
+                        address: address,
+                        shortfall: decision.shortfall!
+                    )
+                }
+                let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
+                VidikonLocks.notifications.withLock {
+                    // Перепроверка уже под локом: пока шли запросы, профиль могли
+                    // удалить или начать полный выход.
+                    if mayTouchState(profileId: id) {
+                        // Метка времени — при успешно полученных данных, независимо
+                        // от того, удалось ли показать баннер (иначе кабинет
+                        // перезаходился бы при каждом BG-запуске).
+                        // Маркер добавляется только если уведомление реально показано.
+                        scoped.notifiedInsufficient = shown
+                            ? decision.notified
+                            : decision.notified.subtracting([marker])
+                        // Пауза до следующего месяца только если предупреждение
+                        // реально показано (или проверять больше нечего): неудачный
+                        // показ не должен глушить баланс на весь месяц.
+                        if decision.shortfall == nil || shown {
+                            scoped.balanceNotifiedCycle = decision.cycle
+                        }
+                        scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
                     }
-                    scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
                 }
             }
         }

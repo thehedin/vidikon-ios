@@ -11,6 +11,7 @@ final class CabinetClient {
     private let cookies = MemoryCookieJar()
     private let stateLock = NSLock()
     private var pendingChanges: [String: PendingChange] = [:]
+    private var pendingStamp: [String: Int] = [:]
     private var cachedDashboard: Dashboard?
     private var agreementId: String?
     /// Последний логин этой сессии: нужен форме обязательной смены пароля.
@@ -109,6 +110,7 @@ final class CabinetClient {
             let token = UUID().uuidString
             stateLock.withLock {
                             pendingChanges[token] = pending.1
+                            pendingStamp[token] = sessionStamp
             }
             return .passwordChangeRequired(pendingToken: token, form: pending.0)
         }
@@ -136,6 +138,7 @@ final class CabinetClient {
                                 submitName: form.submitName,
                                 submitValue: form.submitValue
                             )
+                            pendingStamp[token] = sessionStamp
             }
             return .passwordChangeRequired(pendingToken: token, form: form)
         } catch is SessionExpiredError {
@@ -165,7 +168,10 @@ final class CabinetClient {
         newPassword: String,
         confirmPassword: String
     ) async throws -> LoginResult {
-        let pending = stateLock.withLock { pendingChanges[pendingToken] }
+        let pending = stateLock.withLock { () -> PendingChange? in
+            guard pendingChangeBelongsToSession(tokenStamp: pendingStamp[pendingToken], sessionStamp: sessionStamp) else { return nil }
+            return pendingChanges[pendingToken]
+        }
         guard let pending else {
             return .failure(message: "Нет активной сессии смены пароля")
         }
@@ -208,6 +214,7 @@ final class CabinetClient {
             )?.1 {
                 stateLock.withLock {
                                     pendingChanges[pendingToken] = refreshed
+                                    pendingStamp[pendingToken] = sessionStamp
                 }
             }
             return .failure(
@@ -435,6 +442,15 @@ final class CabinetClient {
                             cachedDashboard = nil
             }
             return page.url
+        }
+        // Шлюз иногда отвечает 200 и уводит meta-refresh, без Location.
+        if let refreshed = paymentGatewayRefreshURL(page.html, base: URL(string: page.url) ?? cabinetURL("/")!),
+           refreshed.scheme?.lowercased() == "https",
+           refreshed.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
+            stateLock.withLock {
+                            cachedDashboard = nil
+            }
+            return refreshed.absoluteString
         }
         if let rejection = paymentRejection(page.html) {
             throw CabinetFailure(message: rejection)
@@ -699,6 +715,7 @@ final class CabinetClient {
         stateLock.withLock {
             sessionStamp += 1
             pendingChanges.removeAll()
+            pendingStamp.removeAll()
             cachedDashboard = nil
             agreementId = nil
         }
@@ -760,6 +777,7 @@ final class CabinetClient {
         if shouldRestorePendingChange(result) {
             stateLock.withLock {
                             pendingChanges[token] = pending
+                            pendingStamp[token] = sessionStamp
             }
         } else if case .success = result {
             // Пароль сменён: старый pending с CSRF больше не нужен.
@@ -973,24 +991,27 @@ final class CabinetClient {
                 submitName: form.submitName,
                 submitValue: form.submitValue
             )
+            pendingStamp[token] = sessionStamp
         }
         throw PasswordChangeRequiredError(pendingToken: token, form: form)
     }
 
-    private func historyURL(_ path: String, from: String?, to: String?) -> String {
-        guard let from, let to,
-              !from.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !to.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else {
-            return path
-        }
-        let url = (try? queryURL(path, items: [
+    func historyURL(_ path: String, from: String?, to: String?) -> String {
+        let cleanFrom = from?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let cleanTo = to?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if cleanFrom.isEmpty && cleanTo.isEmpty { return path }
+        var items = [
             URLQueryItem(name: "step", value: "1"),
             URLQueryItem(name: "params[1][agrmid]", value: "0"),
-            URLQueryItem(name: "params[1][dtfrom]", value: from),
-            URLQueryItem(name: "params[1][dtto]", value: to),
-            URLQueryItem(name: "yt0", value: "Показать"),
-        ]))?.absoluteString
+        ]
+        if !cleanFrom.isEmpty {
+            items.append(URLQueryItem(name: "params[1][dtfrom]", value: cleanFrom))
+        }
+        if !cleanTo.isEmpty {
+            items.append(URLQueryItem(name: "params[1][dtto]", value: cleanTo))
+        }
+        items.append(URLQueryItem(name: "yt0", value: "Показать"))
+        let url = (try? queryURL(path, items: items))?.absoluteString
         return url ?? path
     }
 
@@ -1025,6 +1046,10 @@ private extension LoginResult {
             return .failure(message: "Пароль изменён, но кабинет снова запросил его смену")
         }
     }
+}
+
+func pendingChangeBelongsToSession(tokenStamp: Int?, sessionStamp: Int) -> Bool {
+    tokenStamp == sessionStamp
 }
 
 private extension Document {
