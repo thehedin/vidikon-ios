@@ -32,6 +32,12 @@ final class PinStore {
     private let storage: PinBlobStorage
     /// Монотонные часы паузы: перевод стенных часов вперёд её не снимает.
     private let uptime: () -> TimeInterval
+    /// Если запись счётчика не удалась, лимит держим в памяти процесса:
+    /// PinStore создаётся заново на каждую проверку, иначе следующий
+    /// экземпляр прочитал бы старую запись и снял паузу.
+    private static var unsavedFailures: Int?
+    private static var unsavedLockoutRemaining: TimeInterval = 0
+    private static var unsavedLockoutStarted: TimeInterval = 0
 
     /// Старые ключи UserDefaults: переносим в Keychain один раз и больше не читаем.
     private static let attemptsKey = "vidikon.pin.failedAttempts"
@@ -105,7 +111,10 @@ final class PinStore {
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
         let saved = storage.write(data: data)
-        if saved { clearLegacyAttemptDefaults() }
+        if saved {
+            clearUnsavedLockout()
+            clearLegacyAttemptDefaults()
+        }
         return saved
     }
 
@@ -116,15 +125,18 @@ final class PinStore {
         guard Self.isValidPin(pin) else { return false }
         guard var record = loadRecordLocked() else { return false }
         migrateAttemptsLocked(&record)
+        applyUnsavedLockout(&record)
         // После серии ошибок проверку приостанавливаем: 4 цифры слишком легко
         // перебрать, а PBKDF2 не запускаем вовсе, пока действует пауза.
-        if lockoutRemainingLocked(record) > 0 { return false }
+        if lockoutRemainingLocked(&record) > 0 { return false }
         let ok = verifyLocked(pin: pin, record: record)
         if ok {
             record.failedAttempts = 0
             record.lockoutRemaining = 0
             record.lockoutStartedUptime = 0
-            _ = saveRecordLocked(record)
+            if saveRecordLocked(record) {
+                clearUnsavedLockout()
+            }
             clearLegacyAttemptDefaults()
         } else {
             let failures = (record.failedAttempts ?? 0) + 1
@@ -132,7 +144,14 @@ final class PinStore {
             let delay = Self.lockoutDelay(failures: failures)
             record.lockoutRemaining = delay
             record.lockoutStartedUptime = delay > 0 ? uptime() : 0
-            _ = saveRecordLocked(record)
+            if saveRecordLocked(record) {
+                clearUnsavedLockout()
+            } else {
+                // Сбой записи не снимает лимит: держим счётчик в памяти.
+                Self.unsavedFailures = failures
+                Self.unsavedLockoutRemaining = delay
+                Self.unsavedLockoutStarted = record.lockoutStartedUptime ?? 0
+            }
             clearLegacyAttemptDefaults()
         }
         return ok
@@ -144,7 +163,8 @@ final class PinStore {
         defer { VidikonLocks.pin.unlock() }
         guard var record = loadRecordLocked() else { return 0 }
         migrateAttemptsLocked(&record)
-        return lockoutRemainingLocked(record)
+        applyUnsavedLockout(&record)
+        return lockoutRemainingLocked(&record)
     }
 
     private func verifyLocked(pin: String, record: PinRecord) -> Bool {
@@ -176,7 +196,10 @@ final class PinStore {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
         let deleted = storage.delete()
-        if deleted { clearLegacyAttemptDefaults() }
+        if deleted {
+            clearUnsavedLockout()
+            clearLegacyAttemptDefaults()
+        }
         return deleted
     }
 
@@ -213,15 +236,44 @@ final class PinStore {
         clearLegacyAttemptDefaults()
     }
 
-    private func lockoutRemainingLocked(_ record: PinRecord) -> TimeInterval {
+    private func lockoutRemainingLocked(_ record: inout PinRecord) -> TimeInterval {
         let remaining = record.lockoutRemaining ?? 0
         guard remaining > 0 else { return 0 }
         let started = record.lockoutStartedUptime ?? 0
         let now = uptime()
-        // Перезагрузка сбрасывает uptime: не даём обойти паузу ребутом,
-        // отсчитываем остаток заново от текущего монотонного времени.
-        if now < started { return remaining }
+        // Перезагрузка сбрасывает uptime: не даём обойти паузу ребутом
+        // и переякориваем отсчёт, иначе 30 с могли бы длиться до прежнего uptime.
+        if now < started {
+            record.lockoutStartedUptime = now
+            record.lockoutRemaining = remaining
+            if saveRecordLocked(record) {
+                if Self.unsavedFailures != nil {
+                    Self.unsavedLockoutStarted = now
+                    Self.unsavedLockoutRemaining = remaining
+                }
+            } else {
+                Self.unsavedFailures = record.failedAttempts
+                Self.unsavedLockoutRemaining = remaining
+                Self.unsavedLockoutStarted = now
+            }
+            return remaining
+        }
         return max(0, remaining - (now - started))
+    }
+
+    private func applyUnsavedLockout(_ record: inout PinRecord) {
+        guard let unsavedFailures = Self.unsavedFailures else { return }
+        record.failedAttempts = max(record.failedAttempts ?? 0, unsavedFailures)
+        record.lockoutRemaining = max(record.lockoutRemaining ?? 0, Self.unsavedLockoutRemaining)
+        if Self.unsavedLockoutRemaining > 0 {
+            record.lockoutStartedUptime = Self.unsavedLockoutStarted
+        }
+    }
+
+    private func clearUnsavedLockout() {
+        Self.unsavedFailures = nil
+        Self.unsavedLockoutRemaining = 0
+        Self.unsavedLockoutStarted = 0
     }
 
     private func clearLegacyAttemptDefaults() {
@@ -283,7 +335,10 @@ final class PinStore {
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
         let saved = storage.write(data: data)
-        if saved { clearLegacyAttemptDefaults() }
+        if saved {
+            clearUnsavedLockout()
+            clearLegacyAttemptDefaults()
+        }
         return saved
     }
 
