@@ -478,7 +478,9 @@ struct LeadFormView: View {
     let onBack: () -> Void
     @State private var name = ""
     @State private var phone = ""
-    @State private var agreed = true
+    // Согласие на обработку ПД должно быть осознанным действием,
+    // а не заранее отмеченной галочкой (152-ФЗ).
+    @State private var agreed = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -537,7 +539,9 @@ struct ConnectionCheckView: View {
     @State private var flat = ""
     @State private var name = ""
     @State private var phone = ""
-    @State private var agreed = true
+    // Согласие на обработку ПД должно быть осознанным действием,
+    // а не заранее отмеченной галочкой (152-ФЗ).
+    @State private var agreed = false
     @State private var streetPickerShown = false
     @State private var buildingPickerShown = false
 

@@ -59,6 +59,14 @@ struct VidikonApp: App {
                     }
                 }
                 .onChange(of: scenePhase) { phase in
+                    if phase == .background {
+                        // Уход в фон запирает сразу (если защита включена):
+                        // PIN защищает не только холодный старт.
+                        if model.security.enabled || model.security.corrupted {
+                            lock.lock()
+                        }
+                        return
+                    }
                     // Возвращение приложения на передний план: заявка на
                     // оплату могла дождаться зачисления, пока процесс был
                     // закрыт, — тихо проверяем и обновляем баланс.

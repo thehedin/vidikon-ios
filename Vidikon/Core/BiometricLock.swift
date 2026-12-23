@@ -32,6 +32,11 @@ final class AppLock: ObservableObject {
     func unlock() {
         isLocked = false
     }
+
+    /// Уход приложения в фон: PIN снова требуется при возврате.
+    func lock() {
+        isLocked = true
+    }
 }
 
 enum BiometricAuth {
