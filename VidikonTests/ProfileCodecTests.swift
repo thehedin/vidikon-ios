@@ -66,10 +66,48 @@ final class ProfileCodecTests: XCTestCase {
     }
 
     func testNewerFormatVersionIsRejected() {
-        XCTAssertNil(ProfileCodec.decodeOrNull(#"{"version":2,"profiles":[]}"#))
+        XCTAssertNil(ProfileCodec.decodeOrNull(#"{"version":3,"profiles":[]}"#))
         XCTAssertNil(ProfileCodec.decodeOrNull(
-            #"{"version":2,"profiles":[{"id":"1","login":"a","password":"p"}]}"#
+            #"{"version":3,"profiles":[{"id":"1","login":"a","password":"p"}]}"#
         ))
+        let inspected = ProfileCodec.inspect(#"{"version":3,"profiles":[{"id":"1","login":"a","password":"p"}]}"#)
+        XCTAssertTrue(inspected.damaged)
+        XCTAssertTrue(inspected.unknownVersion)
+        XCTAssertTrue(inspected.state.profiles.isEmpty)
+    }
+
+    func testLegacyVersionOneStillDecodes() {
+        let inspected = ProfileCodec.inspect(
+            #"{"version":1,"activeId":"1","profiles":[{"id":"1","login":"a","password":"p"}]}"#
+        )
+        XCTAssertFalse(inspected.damaged)
+        XCTAssertEqual(inspected.state.profiles.map(\.id), ["1"])
+        XCTAssertEqual(inspected.state.activeId, "1")
+    }
+
+    func testPartialDamageKeepsSurvivorsAndSetsFlag() {
+        let raw = """
+        {"version":1,"activeId":"ok","profiles":[
+          {"id":"broken","login":"x"},
+          {"id":"ok","login":"good","password":"p"}
+        ]}
+        """
+        let inspected = ProfileCodec.inspect(raw)
+        XCTAssertTrue(inspected.damaged)
+        XCTAssertEqual(inspected.state.profiles.map(\.id), ["ok"])
+        XCTAssertEqual(inspected.state.activeId, "ok")
+    }
+
+    func testInvalidIdsDoNotDropTheRest() {
+        let raw = """
+        {"version":2,"profiles":[
+          {"id":"","login":"no-id","password":"p"},
+          {"id":"ok","login":"good","password":"p"}
+        ]}
+        """
+        let inspected = ProfileCodec.inspect(raw)
+        XCTAssertTrue(inspected.damaged)
+        XCTAssertEqual(inspected.state.profiles.map(\.id), ["ok"])
     }
 
     func testEntriesExistButNoneRecognizedIsCorruption() {
@@ -96,6 +134,7 @@ final class ProfileCodecTests: XCTestCase {
         XCTAssertEqual(state.profiles.map(\.id), ["ok"])
         XCTAssertEqual(state.activeId, "ok")
         XCTAssertEqual(state.profiles.first?.updatedAt, 0)
+        XCTAssertTrue(ProfileCodec.inspect(raw).damaged)
     }
 
     func testOneBrokenEntryDoesNotDropTheRest() {
@@ -108,6 +147,7 @@ final class ProfileCodecTests: XCTestCase {
         let state = ProfileCodec.decode(raw)
         XCTAssertEqual(state.profiles.map(\.id), ["ok"])
         XCTAssertEqual(state.activeId, "ok")
+        XCTAssertTrue(ProfileCodec.inspect(raw).damaged)
     }
 
     func testDuplicateLoginsAreKeptOnceIgnoringCaseAndSpaces() {

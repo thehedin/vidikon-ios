@@ -45,6 +45,10 @@ struct VidikonRoot: View {
                 // Автовход по сохранённому профилю: стартовый флоу не мелькаем —
                 // брендовый сплэш, пока сессия восстанавливается.
                 SplashView()
+            } else if model.state.profilesDamaged {
+                // Повреждение нельзя показывать как обычный пустой список:
+                // сначала явное решение пользователя.
+                ProfileDamageView()
             } else if model.state.token == nil {
                 StartFlowView()
             } else if model.greetingActive {
@@ -334,6 +338,73 @@ struct PinKey: View {
     }
 }
 
+/// Повреждённые сохранённые абоненты: запись закрыта, пока пользователь не решит.
+struct ProfileDamageView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var confirmReset = false
+    @State private var confirmContinue = false
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(VidikonPalette.error)
+                Text(model.state.profilesUnknownVersion
+                     ? ProfileDamageMessage.unknownVersion
+                     : ProfileDamageMessage.banner)
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                Text("Запись новых данных закрыта, чтобы не закрепить потерю. Сохраните копию для восстановления, продолжите с уцелевшими абонентами или сбросьте данные.")
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(VidikonPalette.onSurfaceVariant)
+                if !model.state.savedProfiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Уцелевшие абоненты").font(.headline)
+                        ForEach(model.state.savedProfiles, id: \.id) { profile in
+                            Text(profile.contract?.nilIfBlank ?? profile.login)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(10)
+                                .background(RoundedRectangle(cornerRadius: 10).fill(VidikonPalette.card))
+                        }
+                    }
+                }
+                if let success = model.state.successMessage { MessageCard(text: success, error: false) }
+                if let message = model.state.profileMessage { MessageCard(text: message, error: true) }
+                Button("Сохранить копию") { model.saveDamagedProfileCopy() }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                if model.state.profilesCanRollback {
+                    Button("Откатиться к копии") { model.rollbackDamagedProfiles() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+                Button("Продолжить без повреждённых") { confirmContinue = true }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                Button("Сбросить", role: .destructive) { confirmReset = true }
+                    .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity)
+        }
+        .background(VidikonPalette.canvas)
+        .confirmationDialog("Продолжить без повреждённых?", isPresented: $confirmContinue, titleVisibility: .visible) {
+            Button("Продолжить", role: .destructive) { model.continueWithoutDamagedProfiles() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Повреждённые записи будут отброшены. Сначала сохраните копию, если она ещё нужна.")
+        }
+        .confirmationDialog("Сбросить данные?", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("Удалить всё", role: .destructive) { model.wipeAll() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
+        }
+    }
+}
+
 struct LoginView: View {
     @EnvironmentObject private var model: VidikonModel
     var onBack: (() -> Void)? = nil
@@ -435,6 +506,9 @@ struct LoginView: View {
                 VStack(spacing: 12) {
                     if let success = model.state.successMessage { MessageCard(text: success, error: false) }
                     if let message = model.state.message { MessageCard(text: message, error: true) }
+                    if model.state.profilesDamaged {
+                        MessageCard(text: ProfileDamageMessage.banner, error: true)
+                    }
                     if !model.state.savedProfiles.isEmpty {
                         Text("Сохранённые абоненты").font(.headline)
                         ForEach(model.state.savedProfiles, id: \.id) { profile in

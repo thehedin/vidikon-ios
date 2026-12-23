@@ -137,6 +137,11 @@ struct CabinetUIState {
     var profileBusy = false
     var profileMessage: String?
     var profilesLoaded = false
+    /// Часть или весь blob профилей повреждён: запись закрыта до решения пользователя.
+    var profilesDamaged = false
+    var profilesUnknownVersion = false
+    var profilesCanRollback = false
+    var profileRescueSaved = false
     /** Идёт автоматический вход по сохранённому профилю при старте:
      *  стартовый флоу не показываем — только брендовый сплэш. */
     var autoLoggingIn = false
@@ -300,17 +305,21 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.profilesLoaded = true
                 return
             }
-            state.savedProfiles = saved.profiles
-            state.activeProfileId = saved.activeId
+            applyProfileLoad(saved)
             state.profilesLoaded = true
             state.wipeRecovered = startup.wipeRecovered
             if startup.wipeRecovered {
                 security = PinStore().settings()
             }
-            if !saved.profiles.isEmpty {
+            if saved.damaged {
+                // Повреждение нельзя маскировать пустым списком и автовходом:
+                // пользователь сначала сохраняет копию, откатывается или сбрасывает.
+                return
+            }
+            if !saved.state.profiles.isEmpty {
                 engine.scheduleIfNeeded()
             }
-            if let active = saved.active,
+            if let active = saved.state.active,
                state.token == nil,
                state.pendingToken == nil,
                !state.loading,
@@ -370,6 +379,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         if state.loading || state.profileBusy { return }
         if state.wipePending {
             state.message = silent ? nil : WipeMessage.stillDeleting
+            return
+        }
+        if state.profilesDamaged {
+            state.message = silent ? nil : ProfileDamageMessage.blocked
             return
         }
         let generation = bump()
@@ -1638,10 +1651,15 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if !silent { state.profileMessage = "Не удалось прочитать сохранённые профили" }
             return false
         }
-        guard let target = stored.profiles.first(where: { $0.id == id }) else {
+        if stored.damaged {
+            applyProfileLoad(stored)
+            if !silent { state.profileMessage = ProfileDamageMessage.blocked }
             return false
         }
-        if target.id == stored.activeId, state.token != nil { return false }
+        guard let target = stored.state.profiles.first(where: { $0.id == id }) else {
+            return false
+        }
+        if target.id == stored.state.activeId, state.token != nil { return false }
         state.profileBusy = true
         state.profileMessage = nil
         Task {
@@ -1669,15 +1687,21 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.profileMessage = "Не удалось прочитать сохранённые профили"
                 return
             }
-            let existing = stored.profiles.first {
+            if stored.damaged {
+                applyProfileLoad(stored)
+                state.profileBusy = false
+                state.profileMessage = ProfileDamageMessage.blocked
+                return
+            }
+            let existing = stored.state.profiles.first {
                 ProfileRules.normalizeLogin($0.login) == ProfileRules.normalizeLogin(clean)
             }
-            if existing == nil, stored.profiles.count >= ProfileRules.maxProfiles {
+            if existing == nil, stored.state.profiles.count >= ProfileRules.maxProfiles {
                 state.profileBusy = false
                 state.profileMessage = "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей"
                 return
             }
-            if let existing, existing.id == stored.activeId, existing.password == password, state.token != nil {
+            if let existing, existing.id == stored.state.activeId, existing.password == password, state.token != nil {
                 state.profileBusy = false
                 state.profileMessage = "Этот профиль уже открыт"
                 return
@@ -1755,8 +1779,61 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state = CabinetUIState()
         state.profilesLoaded = true
         state.wipePending = outcome != .completed
+        state.profilesDamaged = false
+        state.profilesUnknownVersion = false
+        state.profilesCanRollback = false
+        state.profileRescueSaved = false
         state.successMessage = outcome == .completed ? success : nil
         state.message = wipeUserMessage(outcome)
+    }
+
+    func saveDamagedProfileCopy() {
+        if profiles.saveRescueCopy() {
+            state.profileRescueSaved = true
+            state.profileMessage = nil
+            state.successMessage = ProfileDamageMessage.copySaved
+        } else {
+            state.successMessage = nil
+            state.profileMessage = ProfileDamageMessage.copyFailed
+        }
+    }
+
+    func continueWithoutDamagedProfiles() {
+        guard let loaded = profiles.acceptSurviving() else {
+            state.profileMessage = ProfileDamageMessage.continueFailed
+            return
+        }
+        applyProfileLoad(loaded)
+        state.profileMessage = nil
+        state.successMessage = ProfileDamageMessage.continued
+        if !loaded.damaged, !loaded.state.profiles.isEmpty {
+            engine.scheduleIfNeeded()
+        }
+    }
+
+    func rollbackDamagedProfiles() {
+        guard let loaded = profiles.rollbackToBackup() else {
+            state.profileMessage = ProfileDamageMessage.rollbackFailed
+            return
+        }
+        applyProfileLoad(loaded)
+        state.profileMessage = nil
+        if loaded.damaged {
+            state.successMessage = nil
+            state.profileMessage = ProfileDamageMessage.rollbackStillDamaged
+            return
+        }
+        state.successMessage = ProfileDamageMessage.rolledBack
+        if !loaded.state.profiles.isEmpty {
+            engine.scheduleIfNeeded()
+        }
+        if let active = loaded.state.active,
+           state.token == nil,
+           state.pendingToken == nil,
+           !state.loading,
+           !state.profileBusy {
+            login(active.login, password: active.password, auto: true)
+        }
     }
 
     func saveNotificationPreferences(_ value: NotificationPreferences) {
@@ -1797,6 +1874,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Тихий автологин из уведомления. loseSession сбрасывает флаг попытки,
     /// поэтому временная потеря сессии не «съедает» deep-link.
     func loginForNotification() {
+        guard !state.profilesDamaged else { return }
         guard NotificationLoginPolicy.shouldStart(
             token: state.token,
             alreadyAttempted: notificationLoginAttempted,
@@ -2022,6 +2100,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.savedProfiles = saved.profiles
         state.activeProfileId = saved.activeId
         state.profilesLoaded = profilesLoaded
+        if let loaded = profiles.load() {
+            state.profilesDamaged = loaded.damaged
+            state.profilesUnknownVersion = loaded.unknownVersion
+            state.profilesCanRollback = loaded.canRollback
+        }
         subScreen = nil
         bump()
     }
@@ -2142,8 +2225,17 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         return opEpoch
     }
 
+    private func applyProfileLoad(_ loaded: ProfileLoad) {
+        state.savedProfiles = loaded.state.profiles
+        state.activeProfileId = loaded.state.activeId
+        state.profilesDamaged = loaded.damaged
+        state.profilesUnknownVersion = loaded.unknownVersion
+        state.profilesCanRollback = loaded.canRollback
+        if !loaded.damaged { state.profileRescueSaved = false }
+    }
+
     private struct Startup: Sendable {
-        var profiles: ProfileState?
+        var profiles: ProfileLoad?
         var wipeRecovered: Bool
     }
 
@@ -2153,9 +2245,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if !done { return Startup(profiles: nil, wipeRecovered: false) }
             let store = ProfileStore()
             _ = LegacyCredentialStore().load().map { store.migrateLegacy(login: $0.0, password: $0.1) }
-            return Startup(profiles: store.state(), wipeRecovered: true)
+            return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: true)
         }
         let store = ProfileStore()
+        if let loaded = store.load(), loaded.damaged {
+            // Пока пользователь не решил, легаси не мигрируем поверх повреждения.
+            return Startup(profiles: loaded, wipeRecovered: false)
+        }
         if let legacy = LegacyCredentialStore().load() {
             if !store.state().profiles.isEmpty {
                 // Профили уже есть — легаси-пара больше не нужна.
@@ -2168,8 +2264,21 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // единственную копию пароля не стираем — миграция повторится
             // на следующем холодном старте.
         }
-        return Startup(profiles: store.state(), wipeRecovered: false)
+        return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: false)
     }
+}
+
+enum ProfileDamageMessage {
+    static let banner = "Часть сохранённых абонентов повреждена"
+    static let unknownVersion = "Сохранённые абоненты записаны в более новой версии приложения"
+    static let blocked = "Сохранённые абоненты повреждены. Сначала сохраните копию, продолжите без повреждённых или сбросьте данные."
+    static let copySaved = "Копия сохранена в защищённом хранилище"
+    static let copyFailed = "Не удалось сохранить копию"
+    static let continued = "Повреждённые записи отброшены. Можно продолжить работу."
+    static let continueFailed = "Не удалось продолжить без повреждённых записей"
+    static let rolledBack = "Восстановлена предыдущая копия сохранённых абонентов"
+    static let rollbackFailed = "Не удалось откатиться к предыдущей копии"
+    static let rollbackStillDamaged = "Предыдущая копия тоже повреждена"
 }
 
 private extension ProfileState {
