@@ -1,29 +1,48 @@
 import CommonCrypto
 import Foundation
+import Security
+
+/// Доступ к записи PIN: в приложении — Keychain, в тестах — память.
+protocol PinBlobStorage: AnyObject {
+    func write(data: Data) -> Bool
+    func readDetailed() -> KeychainStore.ReadResult
+    func delete() -> Bool
+}
+
+final class KeychainPinBlobStorage: PinBlobStorage {
+    func write(data: Data) -> Bool {
+        KeychainStore.write(service: PinStore.service, account: "record", data: data)
+    }
+
+    func readDetailed() -> KeychainStore.ReadResult {
+        KeychainStore.readDetailed(service: PinStore.service, account: "record")
+    }
+
+    func delete() -> Bool {
+        KeychainStore.delete(service: PinStore.service, account: "record")
+    }
+}
 
 final class PinStore {
     static let service = "tv.vidikon.lk.pin"
-    private let account = "record"
+    static let recordVersion = 2
     private let iterations: UInt32 = 120_000
     private let keyLength = 32
     private let saltLength = 16
+    private let storage: PinBlobStorage
+    /// Монотонные часы паузы: перевод стенных часов вперёд её не снимает.
+    private let uptime: () -> TimeInterval
 
-    /// Счётчик ошибок и пауза живут в UserDefaults: PinStore создаётся заново
-    /// на каждую проверку, а force-quit не должен снимать паузу.
-    /// Доступ под VidikonLocks.pin.
+    /// Старые ключи UserDefaults: переносим в Keychain один раз и больше не читаем.
     private static let attemptsKey = "vidikon.pin.failedAttempts"
     private static let blockedUntilKey = "vidikon.pin.blockedUntil"
 
-    private static func storedBlockedUntil() -> Date {
-        Date(timeIntervalSince1970: UserDefaults.standard.double(forKey: blockedUntilKey))
-    }
-
-    private static func storeFailure(_ failures: Int, delay: TimeInterval) {
-        UserDefaults.standard.set(failures, forKey: attemptsKey)
-        UserDefaults.standard.set(
-            delay > 0 ? Date().addingTimeInterval(delay).timeIntervalSince1970 : 0,
-            forKey: blockedUntilKey
-        )
+    init(
+        storage: PinBlobStorage = KeychainPinBlobStorage(),
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
+        self.storage = storage
+        self.uptime = uptime
     }
 
     func settings() -> SecuritySettings {
@@ -37,7 +56,7 @@ final class PinStore {
         defer { VidikonLocks.pin.unlock() }
         // Сбой Keychain ≠ «PIN не задан»: fail-closed, иначе замок молча снялся бы.
         let data: Data
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        switch storage.readDetailed() {
         case .found(let found): data = found
         case .missing: return SecuritySettings()
         case .failed: return SecuritySettings(corrupted: true)
@@ -51,8 +70,10 @@ final class PinStore {
         let hash = Data(base64Encoded: record.hash)
         // Неверная длина = запись не от того формата: вход по ней всё равно
         // невозможен, лучше показать экран сброса, чем мёртвый замок.
+        let rounds = record.iterations ?? Int(iterations)
         let hasPin = record.kdf == "PBKDF2WithHmacSHA256" &&
-            salt?.count == saltLength && hash?.count == keyLength
+            salt?.count == saltLength && hash?.count == keyLength &&
+            rounds > 0
         if record.enabled && !hasPin { return SecuritySettings(corrupted: true) }
         return SecuritySettings(
             enabled: record.enabled,
@@ -68,15 +89,23 @@ final class PinStore {
     func disable() -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        switch storage.readDetailed() {
         case .missing: return true
         case .failed: return false
         case .found: break
         }
-        let record = PinRecord(enabled: false, kdf: "PBKDF2WithHmacSHA256", salt: "", hash: "", biometric: false)
+        let record = PinRecord(
+            version: Self.recordVersion,
+            enabled: false,
+            kdf: "PBKDF2WithHmacSHA256",
+            iterations: Int(iterations),
+            salt: "",
+            hash: "",
+            biometric: false
+        )
         guard let data = try? JSONEncoder().encode(record) else { return false }
-        let saved = KeychainStore.write(service: Self.service, account: account, data: data)
-        if saved { resetAttemptsLocked() }
+        let saved = storage.write(data: data)
+        if saved { clearLegacyAttemptDefaults() }
         return saved
     }
 
@@ -85,23 +114,26 @@ final class PinStore {
         defer { VidikonLocks.pin.unlock() }
         // Неформатный PIN не может быть верным, но и лимит на него не тратим.
         guard Self.isValidPin(pin) else { return false }
+        guard var record = loadRecordLocked() else { return false }
+        migrateAttemptsLocked(&record)
         // После серии ошибок проверку приостанавливаем: 4 цифры слишком легко
         // перебрать, а PBKDF2 не запускаем вовсе, пока действует пауза.
-        if Date() < Self.storedBlockedUntil() { return false }
-        let ok = verifyLocked(pin: pin)
+        if lockoutRemainingLocked(record) > 0 { return false }
+        let ok = verifyLocked(pin: pin, record: record)
         if ok {
-            resetAttemptsLocked()
+            record.failedAttempts = 0
+            record.lockoutRemaining = 0
+            record.lockoutStartedUptime = 0
+            _ = saveRecordLocked(record)
+            clearLegacyAttemptDefaults()
         } else {
-            let failures = UserDefaults.standard.integer(forKey: Self.attemptsKey) + 1
-            let delay: TimeInterval
-            switch failures {
-            case ..<5: delay = 0
-            case ..<10: delay = 30
-            case ..<15: delay = 120
-            case ..<20: delay = 600
-            default: delay = 1800
-            }
-            Self.storeFailure(failures, delay: delay)
+            let failures = (record.failedAttempts ?? 0) + 1
+            record.failedAttempts = failures
+            let delay = Self.lockoutDelay(failures: failures)
+            record.lockoutRemaining = delay
+            record.lockoutStartedUptime = delay > 0 ? uptime() : 0
+            _ = saveRecordLocked(record)
+            clearLegacyAttemptDefaults()
         }
         return ok
     }
@@ -110,24 +142,24 @@ final class PinStore {
     func lockoutRemaining() -> TimeInterval {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        return max(0, Self.storedBlockedUntil().timeIntervalSinceNow)
+        guard var record = loadRecordLocked() else { return 0 }
+        migrateAttemptsLocked(&record)
+        return lockoutRemainingLocked(record)
     }
 
-    private func verifyLocked(pin: String) -> Bool {
-        let data: Data
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
-        case .found(let found): data = found
-        case .missing, .failed: return false
-        }
-        guard let record = try? JSONDecoder().decode(PinRecord.self, from: data) else { return false }
+    private func verifyLocked(pin: String, record: PinRecord) -> Bool {
         if record.salt.isEmpty || record.hash.isEmpty {
             // Пустая запись ничего не подтверждает, даже если PIN «выключен».
             return false
         }
+        let rounds = UInt32(record.iterations ?? Int(iterations))
         guard record.kdf == "PBKDF2WithHmacSHA256",
+              rounds > 0,
               let salt = Data(base64Encoded: record.salt),
+              salt.count == saltLength,
               let stored = Data(base64Encoded: record.hash),
-              let actual = hash(pin: pin, salt: salt)
+              stored.count == keyLength,
+              let actual = hash(pin: pin, salt: salt, iterations: rounds)
         else { return false }
         return constantTimeEqual([UInt8](actual), [UInt8](stored))
     }
@@ -135,29 +167,76 @@ final class PinStore {
     func setBiometricEnabled(_ enabled: Bool) -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        let data: Data
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
-        case .found(let found): data = found
-        case .missing, .failed: return false
-        }
-        guard var record = try? JSONDecoder().decode(PinRecord.self, from: data) else { return false }
+        guard var record = loadRecordLocked() else { return false }
         record.biometric = enabled
-        guard let encoded = try? JSONEncoder().encode(record) else { return false }
-        return KeychainStore.write(service: Self.service, account: account, data: encoded)
+        return saveRecordLocked(record)
     }
 
     func clear() -> Bool {
         VidikonLocks.pin.lock()
         defer { VidikonLocks.pin.unlock() }
-        let deleted = KeychainStore.delete(service: Self.service, account: account)
-        if deleted { resetAttemptsLocked() }
+        let deleted = storage.delete()
+        if deleted { clearLegacyAttemptDefaults() }
         return deleted
     }
 
-    /// Новый PIN или снятие защиты сбрасывают паузу после серии ошибок.
-    private func resetAttemptsLocked() {
+    private func loadRecordLocked() -> PinRecord? {
+        switch storage.readDetailed() {
+        case .found(let data):
+            return try? JSONDecoder().decode(PinRecord.self, from: data)
+        case .missing, .failed:
+            return nil
+        }
+    }
+
+    private func saveRecordLocked(_ record: PinRecord) -> Bool {
+        var copy = record
+        copy.version = Self.recordVersion
+        if copy.iterations == nil { copy.iterations = Int(iterations) }
+        guard let encoded = try? JSONEncoder().encode(copy) else { return false }
+        return storage.write(data: encoded)
+    }
+
+    /// Перенос счётчика из UserDefaults: иначе обновление снимало бы уже
+    /// набранный лимит, а переустановка по-прежнему обходила бы его.
+    private func migrateAttemptsLocked(_ record: inout PinRecord) {
+        if record.failedAttempts != nil { return }
+        let failures = UserDefaults.standard.integer(forKey: Self.attemptsKey)
+        let blockedUntil = UserDefaults.standard.double(forKey: Self.blockedUntilKey)
+        record.failedAttempts = failures
+        let wallLeft = max(0, blockedUntil - Date().timeIntervalSince1970)
+        if wallLeft > 0 {
+            record.lockoutRemaining = wallLeft
+            record.lockoutStartedUptime = uptime()
+        }
+        _ = saveRecordLocked(record)
+        clearLegacyAttemptDefaults()
+    }
+
+    private func lockoutRemainingLocked(_ record: PinRecord) -> TimeInterval {
+        let remaining = record.lockoutRemaining ?? 0
+        guard remaining > 0 else { return 0 }
+        let started = record.lockoutStartedUptime ?? 0
+        let now = uptime()
+        // Перезагрузка сбрасывает uptime: не даём обойти паузу ребутом,
+        // отсчитываем остаток заново от текущего монотонного времени.
+        if now < started { return remaining }
+        return max(0, remaining - (now - started))
+    }
+
+    private func clearLegacyAttemptDefaults() {
         UserDefaults.standard.removeObject(forKey: Self.attemptsKey)
         UserDefaults.standard.removeObject(forKey: Self.blockedUntilKey)
+    }
+
+    static func lockoutDelay(failures: Int) -> TimeInterval {
+        switch failures {
+        case ..<5: return 0
+        case ..<10: return 30
+        case ..<15: return 120
+        case ..<20: return 600
+        default: return 1800
+        }
     }
 
     static func isValidPin(_ pin: String) -> Bool {
@@ -175,11 +254,11 @@ final class PinStore {
             guard let base = raw.baseAddress else { return errSecAllocate }
             return SecRandomCopyBytes(kSecRandomDefault, saltLength, base)
         }
-        guard generated == errSecSuccess, let hash = hash(pin: pin, salt: salt) else { return false }
+        guard generated == errSecSuccess, let hash = hash(pin: pin, salt: salt, iterations: iterations) else { return false }
         // Смена/установка PIN не должна молча снимать «Вход по Face ID»:
         // флаг наследуется от существующей записи, сбрасывает его только disable().
         var biometric = false
-        switch KeychainStore.readDetailed(service: Self.service, account: account) {
+        switch storage.readDetailed() {
         case .found(let existingData):
             if let existing = try? JSONDecoder().decode(PinRecord.self, from: existingData) {
                 biometric = existing.biometric
@@ -191,19 +270,24 @@ final class PinStore {
             return false
         }
         let record = PinRecord(
+            version: Self.recordVersion,
             enabled: enabled,
             kdf: "PBKDF2WithHmacSHA256",
+            iterations: Int(iterations),
             salt: salt.base64EncodedString(),
             hash: hash.base64EncodedString(),
-            biometric: biometric
+            biometric: biometric,
+            failedAttempts: 0,
+            lockoutRemaining: 0,
+            lockoutStartedUptime: 0
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
-        let saved = KeychainStore.write(service: Self.service, account: account, data: data)
-        if saved { resetAttemptsLocked() }
+        let saved = storage.write(data: data)
+        if saved { clearLegacyAttemptDefaults() }
         return saved
     }
 
-    private func hash(pin: String, salt: Data) -> Data? {
+    private func hash(pin: String, salt: Data, iterations: UInt32) -> Data? {
         var derived = Data(count: keyLength)
         let status: Int32 = pin.withCString { password in
             derived.withUnsafeMutableBytes { derivedRaw in
@@ -227,11 +311,16 @@ final class PinStore {
 }
 
 struct PinRecord: Codable, Equatable {
+    var version: Int?
     var enabled: Bool
     var kdf: String
+    var iterations: Int?
     var salt: String
     var hash: String
     var biometric: Bool
+    var failedAttempts: Int?
+    var lockoutRemaining: TimeInterval?
+    var lockoutStartedUptime: TimeInterval?
 }
 
 func constantTimeEqual(_ left: [UInt8], _ right: [UInt8]) -> Bool {
