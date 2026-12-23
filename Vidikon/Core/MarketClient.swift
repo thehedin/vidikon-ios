@@ -71,6 +71,7 @@ final class MarketClient {
                 "count": "\(Self.pageSize)",
                 "offset": "\(offset)",
             ])
+            try rejectNonJSONMarketBody(body)
             let page = parseAlbums(body)
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
@@ -94,6 +95,7 @@ final class MarketClient {
                 "offset": "\(offset)",
                 "fields": "thumbs",
             ])
+            try rejectNonJSONMarketBody(body)
             let page = parseProducts(body)
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
@@ -179,6 +181,12 @@ final class MarketClient {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return false }
         return root["error"] != nil
+    }
+
+    private func rejectNonJSONMarketBody(_ body: String) throws {
+        if !marketResponseLooksLikeJSON(body) {
+            throw CabinetFailure(message: "Каталог услуг временно недоступен")
+        }
     }
 
     // --- Тестируемые парсеры (без сети) ---
@@ -287,6 +295,15 @@ private func stringValue(_ object: [String: Any]?, _ key: String) -> String? {
         return number.stringValue
     }
     return nil
+}
+
+func marketResponseLooksLikeJSON(_ body: String) -> Bool {
+    guard let data = body.data(using: .utf8),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return false }
+    if root["error"] != nil { return true }
+    guard let response = root["response"] as? [String: Any] else { return false }
+    return response["items"] is [Any]
 }
 
 private func intValue(_ object: [String: Any]?, _ key: String) -> Int? {

@@ -772,6 +772,7 @@ private func tariffChangeSuccessText(_ html: String) -> Bool {
         let text = normalizeAlert(node.textValue()).lowercased()
         if text.isEmpty { return false }
         if text.contains("не удалось") || text.contains("ошиб") { return false }
+        if text.contains("не измен") || text.contains("не смен") { return false }
         let aboutTariff = text.contains("тариф")
         let done = text.contains("запланирован")
             || text.contains("изменен")
