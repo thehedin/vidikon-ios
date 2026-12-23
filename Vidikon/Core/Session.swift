@@ -26,16 +26,42 @@ actor AsyncMutex {
     }
 }
 
+/**
+ * Повторный вход привязан к клиенту и поколению сессии.
+ *
+ * Словарь inFlight выбран вместо сброса gate при смене клиента: старый запрос
+ * может ещё ждать свой вход, пока новый профиль уже логинится. Сброс оборвал бы
+ * single-flight старого клиента или заставил бы новый ждать чужой результат.
+ * Очередь ожидающих с проверкой ключа дала бы то же разделение, но отмена
+ * через CheckedContinuation легко пропускает ожидающего в критическую секцию
+ * после unlock. Здесь ожидающие только присоединяются к Task своего ключа.
+ */
 actor SessionGate {
-    private var inFlight: Task<Void, Error>?
+    /// Ключ полёта: один и тот же объект клиента может вернуться после
+    /// skipPasswordChange, поэтому одного ObjectIdentifier недостаточно.
+    private struct FlightKey: Hashable {
+        var client: ObjectIdentifier
+        var generation: Int
+    }
 
-    /// Единственный повторный вход на текущую сессию.
-    /// Параллельные читатели ждут тот же Task, а не логинятся поверх друг друга.
+    private struct Flight {
+        /// У Task нет ссылочной идентичности: чистим запись только по своему id.
+        var id: UUID
+        var task: Task<Void, Error>
+    }
+
+    private var flights: [FlightKey: Flight] = [:]
+
+    /// Единственный повторный вход на пару (клиент, поколение).
+    /// Параллельные читатели того же ключа ждут тот же Task, а не логинятся
+    /// поверх друг друга. Чужой клиент или другое поколение запускают свой вход.
     /// `enteredAt` сохраняем для совместимости сигнатуры, но не используем:
     /// старое сравнение `lastReauthAt > enteredAt` почти всегда ложно и позволяло
     /// параллельные входы.
     func reauthenticate(
         enteredAt: Date = Date(),
+        client: AnyObject,
+        generation: Int,
         login: String?,
         password: String?,
         // Замыкание пишет @MainActor-состояние: исполнять его нужно на главном
@@ -47,28 +73,58 @@ actor SessionGate {
         if trimmed.isEmpty || (password ?? "").isEmpty {
             throw SessionExpiredError()
         }
-        if let inFlight {
-            try await inFlight.value
+        let key = FlightKey(client: ObjectIdentifier(client), generation: generation)
+        if let existing = flights[key] {
+            try await join(existing.task)
             return
         }
+        let id = UUID()
+        // Task наследует актор gate, но perform помечен @MainActor и на время
+        // входа отпускает gate: иначе запись UI-состояния встала бы в дедлок.
+        // Словарь заполняем до первого await, поэтому второй читатель того же
+        // ключа увидит уже готовый полёт.
         let task = Task<Void, Error> {
-            // Сетевой сбой повторного входа пробрасывается вызывающему как обычная
-            // ошибка: «выкидывать» пользователя на экран входа из-за плохой связи
-            // нельзя. Сессию закрывает только отказ кабинета по паре (.failure).
-            switch try await perform() {
-            case .success:
-                return
-            case .passwordChangeRequired(let token, let form):
-                throw PasswordChangeRequiredError(pendingToken: token, form: form)
-            case .failure:
-                throw SessionExpiredError()
+            do {
+                // Сетевой сбой повторного входа пробрасывается вызывающему как обычная
+                // ошибка: «выкидывать» пользователя на экран входа из-за плохой связи
+                // нельзя. Сессию закрывает только отказ кабинета по паре (.failure).
+                switch try await perform() {
+                case .success:
+                    break
+                case .passwordChangeRequired(let token, let form):
+                    throw PasswordChangeRequiredError(pendingToken: token, form: form)
+                case .failure:
+                    throw SessionExpiredError()
+                }
+                await self.finish(key: key, id: id)
+            } catch {
+                // Запись снимаем и при ошибке, и при отмене владельца: иначе
+                // словарь копил бы завершённые полёты, а следующий вход
+                // присоединялся бы к уже проваленному Task.
+                await self.finish(key: key, id: id)
+                throw error
             }
         }
-        inFlight = task
-        // Новый Task может назначить только этот вызов (ожидающие видят уже
-        // готовый inFlight и не перезаписывают его), поэтому очистка без
-        // сравнения личности: у Task нет ссылочной идентичности.
-        defer { inFlight = nil }
-        try await task.value
+        flights[key] = Flight(id: id, task: task)
+        try await join(task)
+    }
+
+    /// Ожидание общего Task. Отмена ожидающего не отменяет вход и не даёт
+    /// продолжить работу так, будто повторный вход для него состоялся.
+    private func join(_ task: Task<Void, Error>) async throws {
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            // Общий повторный вход не отменяем: его ещё ждут другие читатели
+            // того же клиента. Сам ожидающий после пробуждения проверит отмену.
+        }
+        try Task.checkCancellation()
+    }
+
+    private func finish(key: FlightKey, id: UUID) {
+        if flights[key]?.id == id {
+            flights[key] = nil
+        }
     }
 }
