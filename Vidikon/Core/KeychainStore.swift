@@ -370,11 +370,8 @@ final class ProfileStore {
                 return damagedLoad(surviving: decoded.state, unknownVersion: decoded.unknownVersion)
             }
             migrateIfNeeded(raw: raw)
-            // Backup обновляем только целым непустым blob: пустое «здоровое»
-            // чтение не должно затирать последнюю копию без решения пользователя.
-            if let latest = currentRawData(), shouldRefreshBackup(with: latest, state: decoded.state) {
-                _ = storage.write(account: backupAccount, data: latest)
-            }
+            // Чтение, в том числе фоновое, backup не трогает: копия меняется
+            // только при явной записи профилей.
             return ProfileLoad(
                 state: decoded.state,
                 damaged: false,
@@ -424,26 +421,6 @@ final class ProfileStore {
         _ = storage.write(account: account, data: encoded)
     }
 
-    /// Пустой список не становится новой backup-копией, пока лежит прошлая.
-    private func shouldRefreshBackup(with latest: Data, state: ProfileState) -> Bool {
-        if state.profiles.isEmpty, backupAvailable() || rescueAvailable() {
-            if let backup = backupRawData(),
-               let raw = String(data: backup, encoding: .utf8),
-               !ProfileCodec.inspect(raw).state.profiles.isEmpty {
-                return false
-            }
-        }
-        _ = latest
-        return true
-    }
-
-    private func backupRawData() -> Data? {
-        if case .found(let data) = storage.readDetailed(account: backupAccount) {
-            return data
-        }
-        return nil
-    }
-
     private func backupAvailable() -> Bool {
         if case .found = storage.readDetailed(account: backupAccount) {
             return true
@@ -483,7 +460,14 @@ final class ProfileStore {
         }
         guard let data = ProfileCodec.encode(state).data(using: .utf8) else { return false }
         let saved = storage.write(account: account, data: data)
-        if saved { lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId) }
+        if saved {
+            lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId)
+            // После успешной записи backup = только что сохранённый blob,
+            // иначе откат вернул бы предыдущую, а не последнюю целую копию.
+            if !preserveBackup {
+                _ = storage.write(account: backupAccount, data: data)
+            }
+        }
         return saved
     }
 
