@@ -714,6 +714,41 @@ func parseTariffChangeInfo(_ html: String) -> TariffChangeInfo? {
     )
 }
 
+/// Успех смены тарифа: положительный маркер или осторожная эвристика.
+/// Отсутствие changeTarBtn само по себе успех не доказывает — так же
+/// выглядит пустая или чужая страница. .page-message ошибкой не считаем:
+/// в нём бывает и текст успеха.
+func tariffChangeSucceeded(_ html: String, url: String) -> Bool {
+    if html.contains("changeTarBtn") { return false }
+    if parseTariffChangeInfo(html) != nil { return false }
+    if errorText(html) != nil { return false }
+    if looksLikeLogin(CabinetPage(html: html, url: url)) { return false }
+    if tariffChangeSuccessText(html) { return true }
+    // Кабинет после планирования часто возвращает список учёток step=1.
+    let onTariffFlow = url.range(of: "tariffChanging", options: .caseInsensitive) != nil
+        || html.range(of: "tariffChanging", options: .caseInsensitive) != nil
+    if onTariffFlow, !parseTariffChangeAccounts(html).isEmpty { return true }
+    return false
+}
+
+private func tariffChangeSuccessText(_ html: String) -> Bool {
+    guard let doc = Soup.parse(html) else { return false }
+    let nodes = doc.sel(".alert-success, .alert, .page-message")
+    return nodes.contains { node in
+        let text = normalizeAlert(node.textValue()).lowercased()
+        if text.isEmpty { return false }
+        if text.contains("не удалось") || text.contains("ошиб") { return false }
+        let aboutTariff = text.contains("тариф")
+        let done = text.contains("запланирован")
+            || text.contains("изменен")
+            || text.contains("изменён")
+            || text.contains("сменен")
+            || text.contains("сменён")
+            || text.contains("успешн")
+        return aboutTariff && done
+    }
+}
+
 private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 
