@@ -291,8 +291,7 @@ struct ConnectClient {
             return mocked
         }
         #endif
-        let (data, response) = try await connectSession().data(for: request)
-        try rejectOversized(data)
+        let (data, response) = try await boundedData(for: request)
         try rejectForeignRedirect(response)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw ConnectError(message: "Сайт провайдера недоступен")
@@ -337,8 +336,7 @@ struct ConnectClient {
             return mocked
         }
         #endif
-        let (data, response) = try await connectSession().data(for: request)
-        try rejectOversized(data)
+        let (data, response) = try await boundedData(for: request)
         try rejectForeignRedirect(response)
         let body = String(data: data, encoding: .utf8) ?? ""
         // Челендж Beget приходит и с ошибочным кодом: его тело нужно
@@ -362,10 +360,27 @@ struct ConnectClient {
 
     private func connectSession() -> URLSession { Self.session }
 
-    private func rejectOversized(_ data: Data) throws {
+    /// Лимит проверяем по мере чтения, а не после полной буферизации ответа.
+    private func boundedData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await connectSession().bytes(for: request)
+        var data = Data()
+        var chunk = Data()
+        chunk.reserveCapacity(16_384)
+        for try await byte in bytes {
+            chunk.append(byte)
+            if chunk.count == 16_384 {
+                data.append(chunk)
+                chunk.removeAll(keepingCapacity: true)
+                if connectResponseExceedsLimit(data.count) {
+                    throw ConnectError(message: "Ответ сайта слишком большой")
+                }
+            }
+        }
+        data.append(chunk)
         if connectResponseExceedsLimit(data.count) {
             throw ConnectError(message: "Ответ сайта слишком большой")
         }
+        return (data, response)
     }
 
     private func rejectForeignRedirect(_ response: URLResponse) throws {
