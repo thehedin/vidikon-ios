@@ -35,7 +35,11 @@ final class VkClient {
             throw CabinetFailure(message: "ВКонтакте вернул ошибку HTTP \(code)")
         }
         let html = decodeBody(response.data, response: response.http)
-        return await resolveLinks(parseWallPosts(html, limit: limit))
+        let posts = parseWallPosts(html, limit: limit)
+        if posts.isEmpty && !vkWallCachePresent(html) {
+            throw CabinetFailure(message: "Не удалось прочитать ленту новостей")
+        }
+        return await resolveLinks(posts)
     }
 
     func parseWallPosts(_ html: String, limit: Int) -> [VkPost] {
@@ -418,6 +422,10 @@ private func stripLeadingZeroes(_ token: String) -> String {
     let stripped = body.drop { $0 == "0" }
     let digits = stripped.isEmpty ? "0" : String(stripped)
     return (negative ? "-" : "") + digits
+}
+
+func vkWallCachePresent(_ html: String) -> Bool {
+    extractJSONObject(html, marker: "\"apiPrefetchCache\"") != nil
 }
 
 func extractJSONObject(_ html: String, marker: String) -> String? {
