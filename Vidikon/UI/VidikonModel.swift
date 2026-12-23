@@ -418,10 +418,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             switch result {
             case .success:
                 let saved = saveProfile(login: login, password: password, activate: true)
-                if saved.activeFor(login) == nil {
+                if saved?.activeFor(login) == nil {
                     client.clearSession()
                     client = CabinetClient()
-                    let limit = saved.profiles.count >= ProfileRules.maxProfiles
+                    let limit = (saved?.profiles.count ?? 0) >= ProfileRules.maxProfiles
                     state.loading = false
                     state.autoLoggingIn = false
                     state.message = silent ? nil : (
@@ -429,11 +429,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                             ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей. Вход не выполнен."
                             : "Не удалось сохранить профиль. Вход не выполнен."
                     )
-                    state.savedProfiles = saved.profiles
-                    state.activeProfileId = saved.activeId
+                    // Сбой чтения не должен стереть уже показанный список абонентов.
+                    if let saved {
+                        state.savedProfiles = saved.profiles
+                        state.activeProfileId = saved.activeId
+                    }
                     return
                 }
-                applySuccess(login: login, password: password, result: result, saved: saved)
+                applySuccess(login: login, password: password, result: result, saved: saved!)
                 loadAll()
             case .passwordChangeRequired(let token, let form):
                 state.loading = false
@@ -478,11 +481,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 switch result {
                 case .success:
                     let saved = saveProfile(login: loginName, password: newPassword, activate: true)
-                    if saved.activeFor(loginName) == nil {
+                    if saved?.activeFor(loginName) == nil {
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
                         backup = nil
-                        applySuccess(login: loginName, password: newPassword, result: result, saved: saved)
+                        applySuccess(login: loginName, password: newPassword, result: result, saved: saved!)
                         loadAll()
                     }
                 case .failure(let message, let changed):
@@ -525,8 +528,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.passwordChangeMessage = nil
             state.successMessage = nil
             state.message = "Вход в профиль отменён: требуется смена пароля"
-            state.savedProfiles = profilesNow.profiles
-            state.activeProfileId = profilesNow.activeId
+            if let profilesNow {
+                state.savedProfiles = profilesNow.profiles
+                state.activeProfileId = profilesNow.activeId
+            }
             backup = nil
             bump()
             return
@@ -545,7 +550,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 let continued = try await client.continueWithCurrentPassword()
                 guard self.generation == generation else { return }
                 if case .success = continued {
-                    let saved = profiles.state()
+                    guard let saved = profiles.state() else {
+                        state.loading = false
+                        state.message = "Не удалось прочитать сохранённые профили"
+                        return
+                    }
                     if applySuccess(login: loginName, password: password, result: continued, saved: saved) {
                         loadAll()
                     } else {
@@ -567,7 +576,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 guard self.generation == generation else { return }
                 switch result {
                 case .success:
-                    let saved = profiles.state()
+                    guard let saved = profiles.state() else {
+                        state.loading = false
+                        state.message = "Не удалось прочитать сохранённые профили"
+                        return
+                    }
                     if applySuccess(login: loginName, password: password, result: result, saved: saved) {
                         loadAll()
                     } else {
@@ -1158,10 +1171,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 switch result {
                 case .changed(let session):
                     let saved = saveProfile(login: loginName, password: newPassword, activate: true)
-                    if saved.activeFor(loginName) == nil {
+                    if saved?.activeFor(loginName) == nil {
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
-                        applySuccess(login: loginName, password: newPassword, result: session, saved: saved)
+                        applySuccess(login: loginName, password: newPassword, result: session, saved: saved!)
                         state.successMessage = "Пароль успешно изменен"
                         state.passwordChangeBusy = false
                         if self.subScreen == screen { self.subScreen = nil }
@@ -1743,7 +1756,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             return
         }
         let previousActiveId = state.activeProfileId
-        let removedLogin = profiles.state().profiles.first(where: { $0.id == id })?.login
+        let removedLogin = profiles.state()?.profiles.first(where: { $0.id == id })?.login
         state.profileBusy = true
         state.profileMessage = nil
         Task {
@@ -2015,9 +2028,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         case .success:
             if adding {
                 let saved = saveProfile(login: target.login, password: target.password, activate: true)
-                if saved.activeFor(target.login) == nil {
+                if saved?.activeFor(target.login) == nil {
                     next.clearSession()
-                    let limit = saved.profiles.count >= ProfileRules.maxProfiles
+                    let limit = (saved?.profiles.count ?? 0) >= ProfileRules.maxProfiles
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : (
                         limit
@@ -2029,13 +2042,17 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 client.clearSession()
                 client = next
                 backup = nil
-                applySuccess(login: target.login, password: target.password, result: result, saved: saved)
+                applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
                 _ = profiles.setActive(id: target.id)
                 client.clearSession()
                 client = next
                 backup = nil
-                let saved = profiles.state()
+                guard let saved = profiles.state() else {
+                    state.profileBusy = false
+                    state.profileMessage = silent ? nil : "Не удалось прочитать сохранённые профили"
+                    return
+                }
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved)
             }
             state.profileBusy = false
@@ -2060,7 +2077,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.sessionLogin = target.login
             state.sessionPassword = target.password
             state.message = silent ? nil : form?.requirements
-            state.savedProfiles = profiles.state().profiles
+            if let saved = profiles.state() {
+                state.savedProfiles = saved.profiles
+            }
         case .failure(let message, _):
             next.clearSession()
             state.profileBusy = false
@@ -2122,11 +2141,20 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         backup = nil
         greetingActive = false
         let saved = profiles.state()
+        let previousProfiles = state.savedProfiles
+        let previousActiveId = state.activeProfileId
         let profilesLoaded = true
         state = CabinetUIState()
         state.message = silentNotification ? nil : message
-        state.savedProfiles = saved.profiles
-        state.activeProfileId = saved.activeId
+        // Сбой чтения не подменяем пустым списком: иначе экран входа решит,
+        // что сохранённых абонентов нет.
+        if let saved {
+            state.savedProfiles = saved.profiles
+            state.activeProfileId = saved.activeId
+        } else {
+            state.savedProfiles = previousProfiles
+            state.activeProfileId = previousActiveId
+        }
         state.profilesLoaded = profilesLoaded
         if let loaded = profiles.load() {
             state.profilesDamaged = loaded.damaged
@@ -2137,8 +2165,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         bump()
     }
 
-    private func saveProfile(login: String, password: String, activate: Bool) -> ProfileState {
-        let current = profiles.state()
+    private func saveProfile(login: String, password: String, activate: Bool) -> ProfileState? {
+        guard let current = profiles.state() else { return nil }
         let normalized = ProfileRules.normalizeLogin(login)
         let existing = current.profiles.first { ProfileRules.normalizeLogin($0.login) == normalized }
         let savedId: String?
@@ -2185,7 +2213,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             balance: dashboard.balance.balance,
             currency: dashboard.balance.currency
         )
-        let saved = profiles.state()
+        guard let saved = profiles.state() else { return }
         state.savedProfiles = saved.profiles
         state.activeProfileId = saved.activeId
     }
@@ -2312,9 +2340,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             return Startup(profiles: loaded, wipeRecovered: false)
         }
         if let legacy = LegacyCredentialStore().load() {
-            if !store.state().profiles.isEmpty {
+            if let snapshot = store.state(), !snapshot.profiles.isEmpty {
                 // Профили уже есть — легаси-пара больше не нужна.
                 _ = LegacyCredentialStore().clear()
+            } else if store.state() == nil {
+                // Сбой чтения: легаси не стираем и не мигрируем поверх неизвестного blob.
             } else if store.migrateLegacy(login: legacy.0, password: legacy.1) != nil {
                 // Миграция реально сохранилась — легаси можно стереть.
                 _ = LegacyCredentialStore().clear()

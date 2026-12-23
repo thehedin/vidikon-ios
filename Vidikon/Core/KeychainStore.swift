@@ -163,21 +163,10 @@ final class ProfileStore {
         ProfileLoad(state: ProfileState(), damaged: true, unknownVersion: false, canRollback: false)
     }
 
-    func state() -> ProfileState {
-        VidikonLocks.profiles.lock()
-        defer { VidikonLocks.profiles.unlock() }
-        if let loaded = readLoad() {
-            lastKnown = loaded.state
-            return loaded.state
-        }
-        // Сбой чтения ≠ пустой список: иначе UI и уведомления решили бы,
-        // что абонентов нет, и могли бы стереть живые данные.
-        if let lastKnown { return lastKnown }
-        return ProfileState()
-    }
-
-    /// nil — хранилище сейчас не читается и прошлого снимка нет.
-    func stateIfReadable() -> ProfileState? {
+    /// nil — Keychain не прочитался и прошлого успешного снимка нет.
+    /// Пустой `ProfileState` здесь означал бы «абонентов нет» и открывал бы
+    /// запись/вход так, будто хранилище действительно пустое.
+    func state() -> ProfileState? {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
         if let loaded = readLoad() {
@@ -185,6 +174,11 @@ final class ProfileStore {
             return loaded.state
         }
         return lastKnown
+    }
+
+    /// nil — хранилище сейчас не читается и прошлого снимка нет.
+    func stateIfReadable() -> ProfileState? {
+        state()
     }
 
     /// nil — Keychain недоступен. Иначе выжившие профили и признак повреждения.
@@ -376,7 +370,7 @@ final class ProfileStore {
                 canRollback: false
             )
         case .failed:
-            // Сбой Keychain ≠ «нет данных»: мутации откажутся, state() отдаст lastKnown.
+            // Сбой Keychain ≠ «нет данных»: мутации откажутся, state() вернёт lastKnown или nil.
             return nil
         }
     }

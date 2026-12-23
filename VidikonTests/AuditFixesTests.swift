@@ -231,5 +231,57 @@ final class ProfileStoreReadFailureTests: XCTestCase {
         let store = ProfileStore(storage: FailingProfileBlobStorage())
         XCTAssertNil(store.load())
         XCTAssertNil(store.stateIfReadable())
+        // Первый сбой без кэша тоже не должен выглядеть как «абонентов нет».
+        XCTAssertNil(store.state())
+        switch store.add(login: "user", password: "secret") {
+        case .storageError:
+            break
+        default:
+            XCTFail("запись при сбое чтения должна оставаться закрытой")
+        }
+    }
+
+    func testFailedReadKeepsLastSuccessfulSnapshot() {
+        let memory = ToggleProfileBlobStorage()
+        let store = ProfileStore(storage: memory)
+        switch store.add(login: "user", password: "secret") {
+        case .added:
+            break
+        default:
+            XCTFail("профиль должен сохраниться")
+        }
+        XCTAssertEqual(store.state()?.profiles.map(\.login), ["user"])
+        memory.failReads = true
+        XCTAssertNil(store.load())
+        XCTAssertEqual(store.state()?.profiles.map(\.login), ["user"])
+        XCTAssertEqual(store.stateIfReadable()?.profiles.map(\.login), ["user"])
+    }
+
+    func testMissingBlobIsEmptyWithoutBeingAReadFailure() {
+        let store = ProfileStore(storage: ToggleProfileBlobStorage())
+        XCTAssertEqual(store.state()?.profiles.isEmpty, true)
+        XCTAssertEqual(store.load()?.damaged, false)
+    }
+}
+
+/// Память с переключаемым сбоем чтения: проверяем lastKnown после успеха.
+private final class ToggleProfileBlobStorage: ProfileBlobStorage {
+    private var items: [String: Data] = [:]
+    var failReads = false
+
+    func write(account: String, data: Data) -> Bool {
+        items[account] = data
+        return true
+    }
+
+    func readDetailed(account: String) -> KeychainStore.ReadResult {
+        if failReads { return .failed }
+        if let data = items[account] { return .found(data) }
+        return .missing
+    }
+
+    func delete(account: String) -> Bool {
+        items.removeValue(forKey: account)
+        return true
     }
 }
