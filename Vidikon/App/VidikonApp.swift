@@ -38,6 +38,7 @@ struct VidikonApp: App {
         // Делегат нужен до первого показа уведомлений: willPresent (баннер
         // в foreground) и didReceive (deep-link: вкладка + абонент).
         UNUserNotificationCenter.current().delegate = router
+        NotificationPoster.registerPreviewCategories()
     }
 
     var body: some Scene {
