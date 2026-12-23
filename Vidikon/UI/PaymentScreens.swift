@@ -96,16 +96,42 @@ private struct PaymentWebView: UIViewRepresentable {
         // Обычная (не-async) загрузка: iOS 27 подменяет load(URL) на новый
         // async-оверлоад, который недоступен на целевой версии.
         view.load(URLRequest(url: URL(string: urlString) ?? URL(string: "about:blank")!))
+        context.coordinator.loadedURL = urlString
         return view
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {}
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        // Пока окно открыто, URL шлюза мог смениться: пустой update оставлял
+        // старую страницу.
+        guard context.coordinator.loadedURL != urlString,
+              let url = URL(string: urlString)
+        else { return }
+        context.coordinator.loadedURL = urlString
+        view.load(URLRequest(url: url))
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var parent: PaymentWebView
+        var loadedURL: String?
 
         init(_ parent: PaymentWebView) {
             self.parent = parent
+        }
+
+        /// target=_blank и окна 3-D Secure: грузим https в том же WebView.
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            guard let url = navigationAction.request.url,
+                  url.scheme?.lowercased() == "https"
+            else { return nil }
+            parent.onProgressed()
+            webView.load(URLRequest(url: url))
+            return nil
         }
 
         private func handleNavigation(

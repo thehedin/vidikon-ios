@@ -297,7 +297,6 @@ struct PasswordChangeView: View {
                     confirmError = nil
                     if newPassword.count < 6 { newError = "Пароль не должен быть меньше 6 символов" }
                     else if newPassword != confirm { confirmError = "Пароли не совпадают" }
-                    else if current != (model.state.sessionPassword ?? "") { currentError = "Неверный пароль" }
                     else { model.changePasswordInSession(current: current, newPassword: newPassword, confirm: confirm) }
                 } label: {
                     Text("Сменить").frame(maxWidth: .infinity, minHeight: 44)
@@ -406,7 +405,7 @@ struct TariffChangeConfirmView: View {
                     HStack {
                         Text("Дата смены тарифного плана:")
                         Spacer()
-                        DatePicker("", selection: $date, in: firstOfNextMonth()..., displayedComponents: .date)
+                        DatePicker("", selection: $date, in: tariffChangeDateRange(), displayedComponents: .date)
                             .labelsHidden()
                     }
                     if let message = model.state.tariffChangeMessage {
@@ -433,17 +432,14 @@ struct TariffChangeConfirmView: View {
 
     private func applyDefaultDate() {
         guard !dateInitialized, let info = model.state.tariffChangeInfo else { return }
-        date = parseISODate(info.defaultDate) ?? firstOfNextMonth()
+        let lower = firstOfNextMonth()
+        let proposed = parseISODate(info.defaultDate) ?? lower
+        date = clampDate(proposed, notBefore: lower)
         dateInitialized = true
     }
 
     private func firstOfNextMonth() -> Date {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        var components = calendar.dateComponents([.year, .month], from: today)
-        components.month = (components.month ?? 1) + 1
-        components.day = 1
-        return calendar.date(from: components) ?? today
+        tariffChangeMinDate()
     }
 
     private func parseISODate(_ iso: String) -> Date? {
@@ -520,9 +516,14 @@ struct NotificationSettingsView: View {
                             } else {
                                 Task {
                                     let granted = await NotificationPoster.requestPermissionFromUser()
-                                    var next = preferences
-                                    next.master = granted
-                                    model.saveNotificationPreferences(next)
+                                    // Отказ системы не затирает уже включённый
+                                    // master: иначе повторный запрос из настроек
+                                    // выглядел бы как выключенные уведомления.
+                                    if granted {
+                                        var next = preferences
+                                        next.master = true
+                                        model.saveNotificationPreferences(next)
+                                    }
                                     systemEnabled = await NotificationPoster.notificationsAllowed()
                                 }
                             }
@@ -599,7 +600,7 @@ struct NotificationSettingsView: View {
 
 struct VoluntaryBlockView: View {
     @EnvironmentObject private var model: VidikonModel
-    @State private var start = Date()
+    @State private var start = voluntaryStartDateRange().lowerBound
     @State private var days = 7
     /// Дату начала ставим один раз — когда форма реально пришла.
     @State private var startInitialized = false
@@ -687,7 +688,7 @@ struct VoluntaryBlockView: View {
     }
 
     private static func cabinetDay(_ date: Date) -> String {
-        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        let parts = CabinetUIState.cabinetCalendar().dateComponents([.year, .month, .day], from: date)
         return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
     }
 
@@ -837,7 +838,7 @@ struct PinSettingsView: View {
                 if let error {
                     Text(error).font(.caption).foregroundStyle(VidikonPalette.error)
                 }
-                if (item == .disable || item == .change), model.security.biometricEnabled {
+                if (item == .disable || item == .change), model.security.biometricEnabled, biometricAvailable {
                     Button {
                         Task { if await BiometricAuth.evaluate() { onAuthenticated(item) } }
                     } label: {
@@ -1025,6 +1026,23 @@ struct ReadOnlyRow: View {
             Text(value.isEmpty ? " " : value)
         }
     }
+}
+
+func tariffChangeMinDate(now: Date = Date(), calendar input: Calendar = CabinetUIState.cabinetCalendar()) -> Date {
+    let calendar = input
+    let today = calendar.startOfDay(for: now)
+    var components = calendar.dateComponents([.year, .month], from: today)
+    components.month = (components.month ?? 1) + 1
+    components.day = 1
+    return calendar.date(from: components) ?? today
+}
+
+func tariffChangeDateRange(now: Date = Date(), calendar: Calendar = CabinetUIState.cabinetCalendar()) -> PartialRangeFrom<Date> {
+    tariffChangeMinDate(now: now, calendar: calendar)...
+}
+
+func clampDate(_ date: Date, notBefore lower: Date) -> Date {
+    date < lower ? lower : date
 }
 
 func isReceiptEmail(_ value: String) -> Bool {

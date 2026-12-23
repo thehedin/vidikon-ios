@@ -17,8 +17,10 @@ struct StoredCookie: Equatable {
     var path: String
     var expires: Date?
     var secure: Bool
+    /// Без атрибута Domain cookie host-only: только точный хост ответа.
+    var hostOnly: Bool = false
 
-    var key: String { "\(name)\u{0}\(normalizedDomain)\u{0}\(normalizedPath)" }
+    var key: String { "\(name)\u{0}\(normalizedDomain)\u{0}\(normalizedPath)\u{0}\(hostOnly ? "h" : "d")" }
 
     var normalizedDomain: String {
         let lower = domain.lowercased()
@@ -34,7 +36,9 @@ struct StoredCookie: Equatable {
         if secure && url.scheme?.lowercased() != "https" { return false }
         if let expires, expires <= now { return false }
         let cookieDomain = normalizedDomain
-        let hostMatches = host == cookieDomain || host.hasSuffix("." + cookieDomain)
+        let hostMatches = hostOnly
+            ? host == cookieDomain
+            : (host == cookieDomain || host.hasSuffix("." + cookieDomain))
         if !hostMatches { return false }
         let cookiePath = normalizedPath
         let requestPath = url.path.isEmpty ? "/" : url.path
@@ -98,23 +102,44 @@ func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
         }
     }
     let fallbackHost = url.host?.lowercased() ?? ""
-    let parsed = setCookieValues.flatMap { value -> [HTTPCookie] in
+    return setCookieValues.compactMap { value -> StoredCookie? in
         var one = headers
         one["Set-Cookie"] = value
-        return HTTPCookie.cookies(withResponseHeaderFields: one, for: url)
-    }
-    return parsed.map { cookie in
+        guard let cookie = HTTPCookie.cookies(withResponseHeaderFields: one, for: url).first else {
+            return nil
+        }
         let rawDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
         let domain = rawDomain.isEmpty ? fallbackHost : rawDomain
+        let hostOnly = !setCookieHasDomainAttribute(value)
+        let path = cookie.path.isEmpty ? defaultCookiePath(for: url) : cookie.path
         return StoredCookie(
             name: cookie.name,
             value: cookie.value,
             domain: domain,
-            path: cookie.path.isEmpty ? "/" : cookie.path,
+            path: path,
             expires: cookie.expiresDate,
-            secure: cookie.isSecure
+            secure: cookie.isSecure,
+            hostOnly: hostOnly
         )
     }
+}
+
+/// Path по умолчанию (RFC 6265): каталог пути запроса, не всегда «/».
+func defaultCookiePath(for url: URL) -> String {
+    let path = url.path
+    if path.isEmpty || path == "/" { return "/" }
+    guard let slash = path.lastIndex(of: "/") else { return "/" }
+    if slash == path.startIndex { return "/" }
+    return String(path[..<slash])
+}
+
+func setCookieHasDomainAttribute(_ header: String) -> Bool {
+    let parts = header.split(separator: ";", omittingEmptySubsequences: false)
+    for part in parts.dropFirst() {
+        let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("domain=") { return true }
+    }
+    return false
 }
 
 /// URLSession склеивает несколько Set-Cookie запятой; делим аккуратно, не ломая Expires.
@@ -126,22 +151,29 @@ func splitSetCookieHeader(_ value: String) -> [String] {
     var start = trimmed.startIndex
     var index = trimmed.startIndex
     var inExpires = false
+    var inQuotes = false
+    var sawAttribute = false
     let lower = trimmed.lowercased()
     while index < trimmed.endIndex {
-        if lower[index...].hasPrefix("expires=") { inExpires = true }
-        if trimmed[index] == "," {
+        let ch = trimmed[index]
+        if ch == "\"" { inQuotes.toggle() }
+        if !inQuotes, lower[index...].hasPrefix("expires=") { inExpires = true }
+        if !inQuotes, ch == ";" { sawAttribute = true }
+        if !inQuotes, ch == "," {
             if inExpires {
                 // Запятая внутри Expires=Wed, 21 Oct 2015... — не разделитель cookie.
                 inExpires = false
-            } else {
+            } else if sawAttribute {
+                // Запятая в значении до первого «;» — часть cookie, не склейка.
                 let next = trimmed[trimmed.index(after: index)...].drop(while: { $0 == " " })
                 // Начало следующей cookie выглядит как «имя=значение».
                 if let eq = next.firstIndex(of: "="), eq != next.startIndex {
                     let name = next[..<eq]
-                    if !name.isEmpty && !name.contains(" ") {
+                    if !name.isEmpty && !name.contains(" ") && !name.contains(";") {
                         let piece = String(trimmed[start..<index]).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !piece.isEmpty { parts.append(piece) }
                         start = trimmed.index(after: index)
+                        sawAttribute = false
                     }
                 }
             }
@@ -393,8 +425,31 @@ func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
         .map { String($0.dropFirst("charset=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
     // Optional.map вернул String? — снимаю опционал до сравнения.
     let charset = charsetParameter?.lowercased()
+    if let charset, let encoding = stringEncoding(forCharset: charset),
+       let text = String(data: data, encoding: encoding) {
+        return text
+    }
     if charset == "windows-1251" || charset == "cp1251" {
         return String(data: data, encoding: .windowsCP1251) ?? ""
     }
     return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+}
+
+func stringEncoding(forCharset charset: String) -> String.Encoding? {
+    switch charset {
+    case "utf-8", "utf8":
+        return .utf8
+    case "windows-1251", "cp1251":
+        return .windowsCP1251
+    case "iso-8859-1", "latin1", "latin-1":
+        return .isoLatin1
+    case "us-ascii", "ascii":
+        return .ascii
+    case "utf-16", "utf16":
+        return .utf16
+    default:
+        let cf = CFStringConvertIANACharSetNameToEncoding(charset as CFString)
+        if cf == kCFStringEncodingInvalidId { return nil }
+        return String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))
+    }
 }

@@ -195,9 +195,13 @@ func observePayments(_ payments: [Payment], _ observation: PaymentObservation) -
 func mergePaymentKeys(_ known: [String], _ seen: Set<String>) -> Set<String> {
     var merged: [String] = []
     var used = Set<String>()
-    // known идёт в порядке истории (свежие первыми), остаток — по сортировке:
-    // порядок Set случаен, и от него зависело, какие ключи выживут при лимите.
-    for key in known + seen.sorted() where used.insert(key).inserted {
+    // Сначала ключи текущей истории: иначе лимит выкинет ещё видимый платёж,
+    // и на следующей проверке он снова покажется новым.
+    for key in known where used.insert(key).inserted {
+        merged.append(key)
+        if merged.count == SyncSchedule.maxPaymentKeys { return Set(merged) }
+    }
+    for key in seen.sorted() where used.insert(key).inserted {
         merged.append(key)
         if merged.count == SyncSchedule.maxPaymentKeys { break }
     }
@@ -384,10 +388,14 @@ enum NotificationPoster {
     }
 
     static func removeProfile(_ profileId: String) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [
+        let ids = [
             "vidikon.payment.\(profileId)",
             "vidikon.balance.\(profileId)",
-        ])
+        ]
+        let center = UNUserNotificationCenter.current()
+        // Удаление абонента снимает и отложенные, и уже доставленные баннеры.
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
     }
 
     static func removeAll() {
@@ -414,7 +422,10 @@ enum NotificationPoster {
         if WipeState.isPending() { return false }
         // Общий переключатель приложения: выключили — не показываем ничего.
         if !NotificationStateStore().preferences().master { return false }
+        // Абонента уже нет: баннер не ставим ни в pending, ни в delivered.
+        if !notificationTargetPresent(profileId: profileId) { return false }
         guard await notificationsAllowed() else { return false }
+        if WipeState.isPending() || !notificationTargetPresent(profileId: profileId) { return false }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -430,14 +441,9 @@ enum NotificationPoster {
         } catch {
             return false
         }
-        if WipeState.isPending() {
-            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
-            return false
-        }
-        if let profileId, profileId != legacyProfileId,
-           !ProfileStore().state().profiles.contains(where: { $0.id == profileId }) {
-            // Абонента удалили, пока готовился баннер: убираем и pending, и
-            // доставленное.
+        if WipeState.isPending() || !notificationTargetPresent(profileId: profileId) {
+            // Пока баннер ставился, начался выход или абонента удалили:
+            // снимаем и отложенный запрос, и уже доставленное уведомление.
             let center = UNUserNotificationCenter.current()
             center.removePendingNotificationRequests(withIdentifiers: [id])
             center.removeDeliveredNotifications(withIdentifiers: [id])
@@ -445,6 +451,22 @@ enum NotificationPoster {
         }
         return true
     }
+}
+
+/// Есть ли ещё абонент, которому адресован баннер. nil — новости, нужен
+/// хотя бы один сохранённый профиль или легаси-пара. Сбой чтения Keychain
+/// не считаем удалением: иначе живой абонент потерял бы уведомление.
+func notificationTargetPresent(
+    profileId: String?,
+    load: () -> ProfileLoad? = { ProfileStore().load() },
+    legacyPresent: () -> Bool = { LegacyCredentialStore().load() != nil }
+) -> Bool {
+    guard let loaded = load() else { return true }
+    if let profileId {
+        if profileId == legacyProfileId { return legacyPresent() }
+        return loaded.state.profiles.contains { $0.id == profileId }
+    }
+    return !loaded.state.profiles.isEmpty || legacyPresent()
 }
 
 final class NotificationEngine {
@@ -502,7 +524,11 @@ final class NotificationEngine {
     }
 
     private func hasSubscribers() -> Bool {
-        !profiles.state().profiles.isEmpty || legacy.load() != nil
+        guard let loaded = profiles.load() else {
+            // Сбой чтения не равен «абонентов нет»: иначе снимем расписание.
+            return true
+        }
+        return !loaded.state.profiles.isEmpty || legacy.load() != nil
     }
 
     /// Вызывается под VidikonLocks.notifications: выход не начался и абонент
@@ -511,7 +537,8 @@ final class NotificationEngine {
         if WipeState.isPending() { return false }
         if let profileId {
             if profileId == legacyProfileId { return legacy.load() != nil }
-            return profiles.state().profiles.contains { $0.id == profileId }
+            guard let loaded = profiles.load() else { return true }
+            return loaded.state.profiles.contains { $0.id == profileId }
         }
         return hasSubscribers()
     }
@@ -592,10 +619,12 @@ final class NotificationEngine {
             Self.syncRunning = false
             Self.syncRunLock.unlock()
         }
-        if WipeState.isPending() { return }
+        if WipeState.isPending() || Task.isCancelled { return }
         let preferences = state.preferences()
         guard await NotificationPoster.notificationsAllowed(), preferences.master else { return }
-        let saved = profiles.state().profiles
+        if Task.isCancelled { return }
+        guard let loaded = profiles.load() else { return }
+        let saved = loaded.state.profiles
         let legacyCredentials = saved.isEmpty ? legacy.load() : nil
         guard !saved.isEmpty || legacyCredentials != nil else { return }
         let decision = syncDecision(
@@ -612,12 +641,15 @@ final class NotificationEngine {
             // Пустой разбор не считаем проверкой: иначе сбойный ответ VK
             // откладывал бы новости на полный интервал.
             if let posts = try? await VkClient().latestPosts(), !posts.isEmpty {
+                // expirationHandler отменяет Task: после сети работу не продолжаем.
                 if Task.isCancelled { return }
                 await publishNews(posts)
             }
         }
+        if Task.isCancelled { return }
         guard preferences.balance || preferences.payments else { return }
         if saved.isEmpty, let legacyCredentials {
+            if Task.isCancelled { return }
             await processProfile(
                 id: legacyProfileId,
                 login: legacyCredentials.0,
@@ -648,8 +680,8 @@ final class NotificationEngine {
         // с удержанным NSLock нельзя (дедлок).
         let text: String? = VidikonLocks.notifications.withLock {
             if WipeState.isPending() { return nil }
-            state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-            guard !profiles.state().profiles.isEmpty || legacy.load() != nil else { return nil }
+            guard let loaded = profiles.load() else { return nil }
+            guard !loaded.state.profiles.isEmpty || legacy.load() != nil else { return nil }
             let newest = posts.compactMap(\.id).max()
             if newest == nil || posts.contains(where: { $0.id == nil }) {
                 return plannedNewsByKey(posts)
@@ -662,13 +694,22 @@ final class NotificationEngine {
             let fresh = freshVkPosts(posts, lastId: previous)
             return fresh.isEmpty ? nil : newsDigestText(fresh)
         }
-        guard let text else { return }
+        guard let text else {
+            // Нечего показывать: проверку всё равно фиксируем после разбора.
+            VidikonLocks.notifications.withLock {
+                guard mayTouchState(profileId: nil) else { return }
+                state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+            return
+        }
+        if Task.isCancelled { return }
         let shown = await NotificationPoster.showNews(text)
         guard shown else { return }
-        // Перепроверка под локом: пока баннер рисовался, мог начаться выход
-        // или исчезнуть последний абонент — тогда состояние не пишем.
+        // Метку времени ставим только после показа: иначе сбой баннера
+        // откладывал бы новости на полный интервал.
         VidikonLocks.notifications.withLock {
             guard mayTouchState(profileId: nil) else { return }
+            state.lastNewsCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
             markPostsSeen(posts)
         }
     }
@@ -737,6 +778,7 @@ final class NotificationEngine {
         let monthStart = String(format: "%04d-%02d-01", parts.year ?? 0, parts.month ?? 0)
         let client = CabinetClient()
         let outcome = try? await client.login(login: login, password: password)
+        if Task.isCancelled { return }
         guard case .success = outcome else {
             // Заведомо неверные данные частый повтор не исправит: откладываем
             // следующую попытку на общий интервал (сетевой сбой повторим).
@@ -757,11 +799,14 @@ final class NotificationEngine {
             return
         }
         let dashboard = runBalance ? (try? await client.dashboard()) : nil
+        if Task.isCancelled { return }
         if let dashboard, id != legacyProfileId {
             _ = profiles.updateSnapshot(id: id, balance: dashboard.balance.balance, currency: dashboard.balance.currency)
         }
         let paymentItems = runPayments ? (try? await client.payments())?.items : nil
+        if Task.isCancelled { return }
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
+        if Task.isCancelled { return }
         if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
             if dashboard.accounts.contains(where: {
                 !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -784,6 +829,7 @@ final class NotificationEngine {
             )
             var shown = false
             if decision.shortfall != nil {
+                if Task.isCancelled { return }
                 shown = await NotificationPoster.showInsufficientFunds(
                     profileId: id,
                     contract: contract,
@@ -825,6 +871,7 @@ final class NotificationEngine {
             let plan = observePayments(paymentItems, observation)
             var shown = true
             if let text = plan.text {
+                if Task.isCancelled { return }
                 shown = await NotificationPoster.showPayment(
                     profileId: id,
                     contract: contract,

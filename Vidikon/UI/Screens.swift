@@ -32,6 +32,19 @@ struct VidikonRoot: View {
     // Приветствие живёт в модели (greetingActive): флаг ставится синхронно
     // с токеном, поэтому ни кабинет, ни стартовый экран не мелькают.
 
+    /// Повтор deep-link, когда сессия освободилась: иначе неудачное
+    /// переключение оставляло бы запрос без новой попытки.
+    private var notificationTaskID: String {
+        let request = model.pendingNotification
+        return [
+            String(request?.id ?? 0),
+            model.state.activeProfileId ?? "",
+            model.state.sessionBusy ? "1" : "0",
+            model.state.token ?? "",
+            lock.isLocked ? "1" : "0",
+        ].joined(separator: "|")
+    }
+
     var body: some View {
         ZStack {
             VidikonPalette.canvas.ignoresSafeArea()
@@ -99,7 +112,7 @@ struct VidikonRoot: View {
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
         .onAppear { model.initialize() }
-        .task(id: model.pendingNotification?.id) {
+        .task(id: notificationTaskID) {
             guard let request = model.pendingNotification else { return }
             // Ждём завершения блокировки и любой операции над сессией:
             // пока профиль/загрузка в процессе, переключать абонента и
@@ -158,10 +171,8 @@ struct VidikonRoot: View {
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
                model.state.activeProfileId != profileId {
-                // Переключиться не удалось (занято/смена пароля): не открываем
-                // вкладку чужому абоненту. Запрос потребляем, иначе он навсегда
-                // заблокировал бы тихий вход и проверки при возврате в приложение.
-                model.consumeNotification()
+                // Переключиться не удалось: вкладку чужому абоненту не
+                // открываем и запрос не съедаем — повтор после sessionBusy.
                 return
             }
             model.applyNotificationTab(request.tab)
