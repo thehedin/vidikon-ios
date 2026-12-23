@@ -170,7 +170,21 @@ final class ProfileStore {
             lastKnown = loaded.state
             return loaded.state
         }
-        return lastKnown ?? ProfileState()
+        // Сбой чтения ≠ пустой список: иначе UI и уведомления решили бы,
+        // что абонентов нет, и могли бы стереть живые данные.
+        if let lastKnown { return lastKnown }
+        return ProfileState()
+    }
+
+    /// nil — хранилище сейчас не читается и прошлого снимка нет.
+    func stateIfReadable() -> ProfileState? {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        if let loaded = readLoad() {
+            lastKnown = loaded.state
+            return loaded.state
+        }
+        return lastKnown
     }
 
     /// nil — Keychain недоступен. Иначе выжившие профили и признак повреждения.
