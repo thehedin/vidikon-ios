@@ -15,15 +15,15 @@ final class ScreenshotTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Добро пожаловать"].waitForExistence(timeout: 12))
         save("01-welcome")
 
-        app.buttons["Проверка адреса"].tap()
+        button("Проверка адреса").tap()
         XCTAssertTrue(app.staticTexts["Проверка адреса"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Улица"].waitForExistence(timeout: 8))
         waitUntilGone("Загружаем адреса…")
         save("02-address-check")
         tapBack()
 
-        XCTAssertTrue(app.buttons["Тарифы Видикон"].waitForExistence(timeout: 6))
-        app.buttons["Тарифы Видикон"].tap()
+        XCTAssertTrue(button("Тарифы Видикон").waitForExistence(timeout: 6))
+        button("Тарифы Видикон").tap()
         XCTAssertTrue(app.staticTexts["Тарифы Видикон"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Интернет"].waitForExistence(timeout: 10))
         save("03-tariffs")
@@ -86,6 +86,12 @@ final class ScreenshotTests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    /// У кнопок приветствия составной accessibility-label («Проверка адреса,
+    /// Введите свой адрес…»), поэтому ищем по префиксу, а не по точному имени.
+    private func button(_ prefix: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
 
     private func tapBack() {
