@@ -30,6 +30,7 @@ struct RemoteImageView: View {
 
 struct HomeView: View {
     @EnvironmentObject private var model: VidikonModel
+    @EnvironmentObject private var lock: AppLock
     @StateObject private var supportHost = SupportWebViewHost()
     @State private var panelOpen = false
     @State private var confirmLogout = false
@@ -38,71 +39,65 @@ struct HomeView: View {
 
     var body: some View {
         ZStack {
-            VStack(alignment: .leading, spacing: 12) {
-                if let sub = model.subScreen {
-                    // Сверху только «Назад» и «Выйти»: длинный заголовок
-                    // («Добавить новый договор») теснил строку. Заголовок —
-                    // ниже, отдельной строкой по центру, под ним форма.
-                    HStack {
-                        Button { closeSub() } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.left")
-                                    .font(.subheadline.weight(.semibold))
-                                Text("Назад")
-                            }
+            VStack(spacing: 0) {
+                cabinetHeader
+                ZStack {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let sub = model.subScreen {
+                            // Заголовок подэкрана остаётся под шапкой: длинные
+                            // названия («Добавить новый договор») в строку с
+                            // «Назад» и «Выйти» не помещаются.
+                            Text(subScreenTitle(sub))
+                                .font(.title3)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                            // Формы опущены ниже заголовка: тап по «Назад» и первому
+                            // полю формы не конкурируют.
+                            subContent(sub)
+                                .padding(.top, 8)
+                                .transition(.asymmetric(
+                                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                                    removal: .move(edge: .leading).combined(with: .opacity),
+                                ))
+                        } else {
+                            messages
+                            if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
+                            Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
+                            tabContent
+                                .id(model.tab)
+                                .transition(.opacity.combined(with: .move(edge: .trailing)))
+                            // Панель вкладок прижата к низу экрана (как bottomBar
+                            // в Android-версии), иначе на коротких вкладках весь
+                            // контент всплывает в вертикальный центр.
+                            Spacer(minLength: 12)
+                            tabBar
                         }
-                        .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
-                        Spacer()
-                        logoutButton
                     }
-                    Text(subScreenTitle(sub))
-                        .font(.title3)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                    // Формы опущены ниже заголовка: тап по «Назад» и первому
-                    // полю формы не конкурируют.
-                    subContent(sub)
-                        .padding(.top, 8)
-                        .transition(.asymmetric(
-                            insertion: .move(edge: .trailing).combined(with: .opacity),
-                            removal: .move(edge: .leading).combined(with: .opacity),
-                        ))
-                } else {
-                    header
-                    messages
-                    if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
-                    Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
-                    tabContent
-                        .id(model.tab)
-                        .transition(.opacity.combined(with: .move(edge: .trailing)))
-                    // Панель вкладок прижата к низу экрана (как bottomBar
-                    // в Android-версии), иначе на коротких вкладках весь
-                    // контент всплывает в вертикальный центр.
-                    Spacer(minLength: 12)
-                    tabBar
+                    .padding(.top, 12)
+                    .animation(.easeInOut(duration: 0.25), value: model.subScreen)
+                    .animation(.easeInOut(duration: 0.22), value: model.tab)
+                    // Панель договоров — на верхнем уровне ZStack: если держать её
+                    // оверлеем у шапки, контент вкладки рисуется поверх панели и
+                    // «роняет» её под основной экран. Задник ловит тапы вне списка
+                    // и закрывает панель.
+                    if panelOpen, model.subScreen == nil {
+                        Rectangle()
+                            .fill(Color.black.opacity(0.12))
+                            .contentShape(Rectangle())
+                            .ignoresSafeArea()
+                            .onTapGesture { panelOpen = false }
+                            .accessibilityLabel("Закрыть список абонентов")
+                    }
+                    if panelOpen, model.subScreen == nil {
+                        profilePanel
+                            // Выезжает сразу под шапкой, не закрывая «+», стрелку и «Выйти».
+                            .padding(.top, 8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .padding(.horizontal, 8)
+                    }
                 }
-            }
-            .animation(.easeInOut(duration: 0.25), value: model.subScreen)
-            .animation(.easeInOut(duration: 0.22), value: model.tab)
-            // Панель договоров — на верхнем уровне ZStack: если держать её
-            // оверлеем у шапки, контент вкладки рисуется поверх панели и
-            // «роняет» её под основной экран. Задник ловит тапы вне списка
-            // и закрывает панель.
-            if panelOpen, model.subScreen == nil {
-                Rectangle()
-                    .fill(Color.black.opacity(0.12))
-                    .contentShape(Rectangle())
-                    .ignoresSafeArea()
-                    .onTapGesture { panelOpen = false }
-                    .accessibilityLabel("Закрыть список абонентов")
-            }
-            if panelOpen, model.subScreen == nil {
-                profilePanel
-                    // Выезжает под шапкой, не закрывая «+», стрелку и «Выйти».
-                    .padding(.top, 56)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .padding(.horizontal, 8)
+                .padding(.horizontal, 16)
             }
             // Оверлей загрузки поглощает касания: во время смены профиля тапы
             // не должны доходить до кнопок — иначе оплата или подэкран
@@ -115,7 +110,13 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
         }
-        .padding(.horizontal, 16)
+        .background {
+            // Светлый статус-бар только на синей шапке кабинета. Замок и итог
+            // оплаты закрывают кабинет светлым фоном — там оставляем тёмные иконки.
+            CabinetStatusBarStyle(
+                style: cabinetWantsLightStatusBar ? .lightContent : .default
+            )
+        }
         .confirmationDialog("Выйти из всех профилей?", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) {
                 panelOpen = false
@@ -214,49 +215,78 @@ struct HomeView: View {
         Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } })
     }
 
-    private var header: some View {
-        HStack {
-            if model.subScreen == nil, model.tab == .balance {
-                Button {
-                    panelOpen = false
-                    model.clearProfileMessage()
-                    model.subScreen = .addProfile
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 40, height: 40)
-                        .background(Circle().fill(VidikonPalette.card))
+    /// Синяя шапка на всю ширину, включая зону статус-бара. Высота ряда
+    /// одна и та же на вкладках и подэкранах, чтобы контент не прыгал.
+    private var cabinetHeader: some View {
+        HStack(spacing: 8) {
+            if model.subScreen != nil {
+                Button { closeSub() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Назад")
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(model.state.sessionBusy || model.state.savedProfiles.count >= ProfileRules.maxProfiles)
-                .accessibilityLabel(model.state.savedProfiles.count >= ProfileRules.maxProfiles ? "Достигнут лимит договоров" : "Добавить договор")
+                .buttonStyle(CabinetHeaderButtonStyle())
+                .accessibilityLabel("Назад")
                 Spacer()
-                if model.state.savedProfiles.count >= 2 {
-                    Button { panelOpen.toggle() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.body.weight(.semibold))
-                            .rotationEffect(.degrees(panelOpen ? 180 : 0))
+                logoutButton
+            } else {
+                if model.tab == .balance {
+                    Button {
+                        panelOpen = false
+                        model.clearProfileMessage()
+                        model.subScreen = .addProfile
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
                             .frame(width: 40, height: 40)
-                            .background(Circle().fill(VidikonPalette.card))
+                            .background(Circle().fill(Color.white.opacity(0.22)))
                     }
                     .buttonStyle(.plain)
-                    .disabled(model.state.sessionBusy)
-                    .accessibilityLabel(panelOpen ? "Скрыть список абонентов" : "Список абонентов")
+                    .disabled(model.state.sessionBusy || model.state.savedProfiles.count >= ProfileRules.maxProfiles)
+                    .opacity(model.state.sessionBusy || model.state.savedProfiles.count >= ProfileRules.maxProfiles ? 0.45 : 1)
+                    .accessibilityLabel(model.state.savedProfiles.count >= ProfileRules.maxProfiles ? "Достигнут лимит договоров" : "Добавить договор")
+                    Spacer()
+                    if model.state.savedProfiles.count >= 2 {
+                        Button { panelOpen.toggle() } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .rotationEffect(.degrees(panelOpen ? 180 : 0))
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(Color.white.opacity(0.22)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(model.state.sessionBusy)
+                        .opacity(model.state.sessionBusy ? 0.45 : 1)
+                        .accessibilityLabel(panelOpen ? "Скрыть список абонентов" : "Список абонентов")
+                    }
+                    Spacer()
+                } else {
+                    Spacer()
                 }
-                Spacer()
-            } else {
-                Spacer()
+                logoutButton
             }
-            Button { confirmLogout = true } label: { Text("Выйти") }
-                .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
-                .disabled(model.state.sessionBusy)
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .background(VidikonPalette.headerBlue.ignoresSafeArea(edges: .top))
     }
 
     private var logoutButton: some View {
         Button { confirmLogout = true } label: { Text("Выйти") }
-            .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
+            .buttonStyle(CabinetHeaderButtonStyle(emphasized: true))
             .disabled(model.state.sessionBusy)
+            .opacity(model.state.sessionBusy ? 0.45 : 1)
+    }
+
+    /// Замок и экран итога оплаты рисуют светлый фон поверх кабинета.
+    private var cabinetWantsLightStatusBar: Bool {
+        !lock.isLocked && model.state.paymentResult == nil && !model.security.corrupted
     }
 
     private var profilePanel: some View {
