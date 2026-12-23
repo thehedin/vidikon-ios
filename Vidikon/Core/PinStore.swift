@@ -27,6 +27,14 @@ final class PinStore {
     static let service = "tv.vidikon.lk.pin"
     static let recordVersion = 2
     private let iterations: UInt32 = 120_000
+    static let minIterations = 10_000
+    static let maxIterations = 1_000_000
+
+    static func allowedIterations(_ value: Int?) -> UInt32? {
+        let rounds = value ?? 120_000
+        guard rounds >= minIterations, rounds <= maxIterations else { return nil }
+        return UInt32(rounds)
+    }
     private let keyLength = 32
     private let saltLength = 16
     private let storage: PinBlobStorage
@@ -76,10 +84,10 @@ final class PinStore {
         let hash = Data(base64Encoded: record.hash)
         // Неверная длина = запись не от того формата: вход по ней всё равно
         // невозможен, лучше показать экран сброса, чем мёртвый замок.
-        let rounds = record.iterations ?? Int(iterations)
+        let rounds = Self.allowedIterations(record.iterations)
         let hasPin = record.kdf == "PBKDF2WithHmacSHA256" &&
             salt?.count == saltLength && hash?.count == keyLength &&
-            rounds > 0
+            rounds != nil
         if record.enabled && !hasPin { return SecuritySettings(corrupted: true) }
         return SecuritySettings(
             enabled: record.enabled,
@@ -172,9 +180,8 @@ final class PinStore {
             // Пустая запись ничего не подтверждает, даже если PIN «выключен».
             return false
         }
-        let rounds = UInt32(record.iterations ?? Int(iterations))
-        guard record.kdf == "PBKDF2WithHmacSHA256",
-              rounds > 0,
+        guard let rounds = Self.allowedIterations(record.iterations),
+              record.kdf == "PBKDF2WithHmacSHA256",
               let salt = Data(base64Encoded: record.salt),
               salt.count == saltLength,
               let stored = Data(base64Encoded: record.hash),

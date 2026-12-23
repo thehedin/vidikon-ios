@@ -317,6 +317,9 @@ final class ProfileStore {
         // Неизвестная версия не даёт выживших записей: «продолжить» записало бы
         // пустое состояние и затёрло бы backup повреждённым blob.
         if loaded.unknownVersion { return nil }
+        // Ноль выживших записало бы пустой main; следующее здоровое чтение
+        // приняло бы его за норму и затёрло backup.
+        if loaded.state.profiles.isEmpty { return nil }
         if let raw = currentRawData() {
             _ = storage.write(account: rescueAccount, data: raw)
         }
@@ -367,16 +370,13 @@ final class ProfileStore {
                 return damagedLoad(surviving: decoded.state, unknownVersion: decoded.unknownVersion)
             }
             migrateIfNeeded(raw: raw)
-            // После здорового чтения backup = последняя целая копия:
-            // откат после последующей порчи вернёт её, а не более старый blob.
-            if let latest = currentRawData() {
-                _ = storage.write(account: backupAccount, data: latest)
-            }
+            // Чтение, в том числе фоновое, backup не трогает: копия меняется
+            // только при явной записи профилей.
             return ProfileLoad(
                 state: decoded.state,
                 damaged: false,
                 unknownVersion: false,
-                canRollback: backupAvailable()
+                canRollback: backupAvailable() || rescueAvailable()
             )
         case .missing:
             // Нет основного blob, но есть копия: это не первый запуск.
@@ -411,6 +411,11 @@ final class ProfileStore {
         guard stored < ProfileCodec.version else { return }
         let decoded = ProfileCodec.inspect(raw)
         guard !decoded.damaged else { return }
+        // Сначала копия v1 в backup: иначе сбой записи версии 2 оставит
+        // и main, и backup без исходного blob.
+        if let current = currentRawData() {
+            guard storage.write(account: backupAccount, data: current) else { return }
+        }
         // Пишем версию 2 напрямую: через write() чтение снова вызвало бы миграцию.
         guard let encoded = ProfileCodec.encode(decoded.state).data(using: .utf8) else { return }
         _ = storage.write(account: account, data: encoded)
@@ -455,7 +460,14 @@ final class ProfileStore {
         }
         guard let data = ProfileCodec.encode(state).data(using: .utf8) else { return false }
         let saved = storage.write(account: account, data: data)
-        if saved { lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId) }
+        if saved {
+            lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId)
+            // После успешной записи backup = только что сохранённый blob,
+            // иначе откат вернул бы предыдущую, а не последнюю целую копию.
+            if !preserveBackup {
+                _ = storage.write(account: backupAccount, data: data)
+            }
+        }
         return saved
     }
 

@@ -43,10 +43,24 @@ struct VidikonApp: App {
 
     var body: some Scene {
         WindowGroup {
-            VidikonRoot()
-                .preferredColorScheme(.light)
-                .environmentObject(lock)
-                .environmentObject(model)
+            ZStack {
+                VidikonRoot()
+                // Снимок в переключателе приложений не должен показывать кабинет:
+                // на .inactive достаточно занавеса, замок по-прежнему на фоне.
+                if scenePhase != .active, model.security.enabled || model.security.corrupted {
+                    VidikonPalette.canvas
+                        .ignoresSafeArea()
+                        .overlay {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 44))
+                                .foregroundStyle(VidikonPalette.primary)
+                        }
+                        .accessibilityHidden(true)
+                }
+            }
+            .preferredColorScheme(.light)
+            .environmentObject(lock)
+            .environmentObject(model)
                 .task {
                     #if DEBUG
                     // Демо-режим скриншотов: системный диалог уведомлений не нужен.

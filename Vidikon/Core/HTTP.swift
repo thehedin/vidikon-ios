@@ -174,28 +174,25 @@ func splitSetCookieHeader(_ value: String) -> [String] {
     var index = trimmed.startIndex
     var inExpires = false
     var inQuotes = false
-    var sawAttribute = false
     let lower = trimmed.lowercased()
     while index < trimmed.endIndex {
         let ch = trimmed[index]
         if ch == "\"" { inQuotes.toggle() }
         if !inQuotes, lower[index...].hasPrefix("expires=") { inExpires = true }
-        if !inQuotes, ch == ";" { sawAttribute = true }
         if !inQuotes, ch == "," {
             if inExpires {
                 // Запятая внутри Expires=Wed, 21 Oct 2015... — не разделитель cookie.
                 inExpires = false
-            } else if sawAttribute {
-                // Запятая в значении до первого «;» — часть cookie, не склейка.
+            } else {
+                // Склейка без атрибутов: «a=1, b=2». Запятая в значении без
+                // следующего «имя=» по-прежнему часть cookie.
                 let next = trimmed[trimmed.index(after: index)...].drop(while: { $0 == " " })
-                // Начало следующей cookie выглядит как «имя=значение».
                 if let eq = next.firstIndex(of: "="), eq != next.startIndex {
                     let name = next[..<eq]
                     if !name.isEmpty && !name.contains(" ") && !name.contains(";") {
                         let piece = String(trimmed[start..<index]).trimmingCharacters(in: .whitespacesAndNewlines)
                         if !piece.isEmpty { parts.append(piece) }
                         start = trimmed.index(after: index)
-                        sawAttribute = false
                     }
                 }
             }
@@ -447,21 +444,60 @@ func mappedTransportFailure(_ error: Error, oversized: Bool) -> Error {
 }
 
 func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
+    let payload = stripUTF8BOM(data)
     let charsetParameter = response.value(forHTTPHeaderField: "Content-Type")?
         .split(separator: ";")
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .first { $0.lowercased().hasPrefix("charset=") }
         .map { String($0.dropFirst("charset=".count)).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
     // Optional.map вернул String? — снимаю опционал до сравнения.
-    let charset = charsetParameter?.lowercased()
-    if let charset, let encoding = stringEncoding(forCharset: charset),
-       let text = String(data: data, encoding: encoding) {
+    let headerCharset = charsetParameter?.lowercased()
+    if let headerCharset, let text = decode(payload, charset: headerCharset) {
         return text
     }
-    if charset == "windows-1251" || charset == "cp1251" {
-        return String(data: data, encoding: .windowsCP1251) ?? ""
+    if let bomCharset = charsetFromBOM(data), let text = decode(data, charset: bomCharset) {
+        return text
     }
-    return String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
+    if headerCharset == nil, let meta = charsetFromHTMLMeta(payload), let text = decode(payload, charset: meta) {
+        return text
+    }
+    return String(data: payload, encoding: .utf8) ?? String(decoding: payload, as: UTF8.self)
+}
+
+func stripUTF8BOM(_ data: Data) -> Data {
+    if data.starts(with: [0xEF, 0xBB, 0xBF]) { return data.dropFirst(3) }
+    return data
+}
+
+func charsetFromBOM(_ data: Data) -> String? {
+    if data.starts(with: [0xEF, 0xBB, 0xBF]) { return "utf-8" }
+    if data.starts(with: [0xFF, 0xFE]) { return "utf-16le" }
+    if data.starts(with: [0xFE, 0xFF]) { return "utf-16be" }
+    return nil
+}
+
+func charsetFromHTMLMeta(_ data: Data) -> String? {
+    let prefix = data.prefix(2048)
+    guard let ascii = String(data: prefix, encoding: .isoLatin1)?.lowercased() else { return nil }
+    if let range = ascii.range(of: "charset=") {
+        var rest = ascii[range.upperBound...]
+        while let first = rest.first, first == "\"" || first == "'" || first == " " {
+            rest = rest.dropFirst()
+        }
+        let token = rest.prefix { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        return token.isEmpty ? nil : String(token)
+    }
+    return nil
+}
+
+private func decode(_ data: Data, charset: String) -> String? {
+    if charset == "windows-1251" || charset == "cp1251" {
+        return String(data: data, encoding: .windowsCP1251)
+    }
+    if charset == "utf-16le" { return String(data: data, encoding: .utf16LittleEndian) }
+    if charset == "utf-16be" { return String(data: data, encoding: .utf16BigEndian) }
+    guard let encoding = stringEncoding(forCharset: charset) else { return nil }
+    return String(data: data, encoding: encoding)
 }
 
 func stringEncoding(forCharset charset: String) -> String.Encoding? {

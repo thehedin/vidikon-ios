@@ -151,19 +151,18 @@ struct VidikonRoot: View {
                model.state.activeProfileId != profileId {
                 // Переключение может оказаться занятым (например, идёт загрузка
                 // после автологина): повторяем до реального старта сессии.
+                // Счётчик живёт в модели: смена profileBusy перезапускает task.
                 let switchDeadline = Date().addingTimeInterval(15)
-                var attempts = 0
                 while !Task.isCancelled, Date() < switchDeadline {
                     if model.state.activeProfileId == profileId { break }
                     if model.state.pendingToken != nil { break }
+                    if model.notificationSwitchAttemptsExhausted() { break }
                     if model.state.profileBusy {
                         // Переключение уже идёт: дождёмся его конца.
                         try? await Task.sleep(nanoseconds: 200_000_000)
                         continue
                     }
-                    if attempts >= 2 { break }
-                    attempts += 1
-                    _ = model.switchProfile(id: profileId, silent: true)
+                    _ = model.switchProfileForNotification(id: profileId)
                     try? await Task.sleep(nanoseconds: 200_000_000)
                 }
             }
@@ -382,11 +381,17 @@ struct ProfileDamageView: View {
                 }
                 if let success = model.state.successMessage { MessageCard(text: success, error: false) }
                 if let message = model.state.profileMessage { MessageCard(text: message, error: true) }
-                Button("Сохранить копию") { model.saveDamagedProfileCopy() }
+                Button("Повторить чтение") { model.retryDamagedProfileLoad() }
                     .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                Button("Сохранить копию") { model.saveDamagedProfileCopy() }
+                    .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity)
                 if model.state.profilesCanRollback {
                     Button("Откатиться к копии") { model.rollbackDamagedProfiles() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    Button("Восстановить сохранённую копию") { model.rollbackDamagedProfilesToRescue() }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
                 }
@@ -405,7 +410,7 @@ struct ProfileDamageView: View {
             Button("Продолжить", role: .destructive) { model.continueWithoutDamagedProfiles() }
             Button("Отмена", role: .cancel) {}
         } message: {
-            Text("Повреждённые записи будут отброшены. Сначала сохраните копию, если она ещё нужна.")
+            Text(ProfileDamageMessage.continueWarning)
         }
         .confirmationDialog("Сбросить данные?", isPresented: $confirmReset, titleVisibility: .visible) {
             Button("Удалить всё", role: .destructive) { model.wipeAll() }
@@ -671,7 +676,10 @@ final class CabinetStatusBarController: UIViewController {
         super.viewWillDisappear(animated)
         // Кабинет закрыли: статус-бар стартовых экранов снова системный.
         CabinetStatusBarHook.active = nil
-        view.window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        if let root = view.window?.rootViewController {
+            CabinetStatusBarHook.uninstall(from: root)
+            root.setNeedsStatusBarAppearanceUpdate()
+        }
     }
 
     override func didMove(toParent parent: UIViewController?) {
@@ -691,36 +699,56 @@ final class CabinetStatusBarController: UIViewController {
 }
 
 /// UIHostingController перекрывает preferredStatusBarStyle и не спрашивает
-/// вложенный representable. На время кабинета подменяем стиль у класса
-/// корневого контроллера; Info.plist и стартовые экраны не трогаем.
+/// вложенный representable. На время кабинета ставим локальный подкласс
+/// корневого контроллера; обмен IMP и Info.plist не используем.
 enum CabinetStatusBarHook {
     static weak var active: CabinetStatusBarController?
-    private static var hookedClasses = Set<String>()
+    private static var originalClasses: [ObjectIdentifier: AnyClass] = [:]
 
     static func install(on root: UIViewController) {
-        let cls: AnyClass = type(of: root)
-        let name = NSStringFromClass(cls)
-        guard !hookedClasses.contains(name) else { return }
-        hookedClasses.insert(name)
-        let originalSel = #selector(getter: UIViewController.preferredStatusBarStyle)
-        let swizzledSel = #selector(getter: UIViewController.vidikon_preferredStatusBarStyle)
-        guard let swizzledMethod = class_getInstanceMethod(UIViewController.self, swizzledSel) else { return }
-        let swizzledImp = method_getImplementation(swizzledMethod)
-        let types = method_getTypeEncoding(swizzledMethod)
-        class_addMethod(cls, swizzledSel, swizzledImp, types)
-        guard let addedMethod = class_getInstanceMethod(cls, swizzledSel),
-              let originalMethod = class_getInstanceMethod(cls, originalSel)
-        else { return }
-        method_exchangeImplementations(originalMethod, addedMethod)
-    }
-}
-
-private extension UIViewController {
-    @objc var vidikon_preferredStatusBarStyle: UIStatusBarStyle {
-        if let active = CabinetStatusBarHook.active, active.view.window != nil {
-            return active.style
+        let current: AnyClass = type(of: root)
+        if NSStringFromClass(current).hasPrefix("VidikonStatusBar_") {
+            root.setNeedsStatusBarAppearanceUpdate()
+            return
         }
-        return self.vidikon_preferredStatusBarStyle
+        originalClasses[ObjectIdentifier(root)] = current
+        object_setClass(root, subclass(of: current))
+        root.setNeedsStatusBarAppearanceUpdate()
+    }
+
+    static func uninstall(from root: UIViewController) {
+        let id = ObjectIdentifier(root)
+        guard let original = originalClasses.removeValue(forKey: id) else { return }
+        object_setClass(root, original)
+        root.setNeedsStatusBarAppearanceUpdate()
+    }
+
+    static func usesImplementationSwap() -> Bool { false }
+
+    private static func subclass(of original: AnyClass) -> AnyClass {
+        let name = "VidikonStatusBar_" + NSStringFromClass(original)
+        if let existing = NSClassFromString(name) { return existing }
+        guard let pair = objc_allocateClassPair(original, name, 0) else { return original }
+        let selector = #selector(getter: UIViewController.preferredStatusBarStyle)
+        let block: @convention(block) (UIViewController) -> Int = { controller in
+            if let active = CabinetStatusBarHook.active, active.view.window != nil {
+                return active.style.rawValue
+            }
+            guard let method = class_getInstanceMethod(original, selector) else {
+                return UIStatusBarStyle.default.rawValue
+            }
+            typealias Getter = @convention(c) (AnyObject, Selector) -> Int
+            let getter = unsafeBitCast(method_getImplementation(method), to: Getter.self)
+            return getter(controller, selector)
+        }
+        let imp = imp_implementationWithBlock(block)
+        var types: UnsafePointer<CChar>?
+        if let method = class_getInstanceMethod(original, selector) {
+            types = method_getTypeEncoding(method)
+        }
+        class_addMethod(pair, selector, imp, types)
+        objc_registerClassPair(pair)
+        return pair
     }
 }
 
