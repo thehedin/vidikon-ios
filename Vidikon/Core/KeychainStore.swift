@@ -314,11 +314,13 @@ final class ProfileStore {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
         guard canMutate(), let loaded = readLoad(), loaded.damaged else { return nil }
+        // Неизвестная версия не даёт выживших записей: «продолжить» записало бы
+        // пустое состояние и затёрло бы backup повреждённым blob.
+        if loaded.unknownVersion { return nil }
         if let raw = currentRawData() {
-            _ = storage.write(account: backupAccount, data: raw)
             _ = storage.write(account: rescueAccount, data: raw)
         }
-        guard write(loaded.state, allowDamaged: true) else { return nil }
+        guard write(loaded.state, allowDamaged: true, preserveBackup: true) else { return nil }
         return readLoad()
     }
 
@@ -328,6 +330,24 @@ final class ProfileStore {
         defer { VidikonLocks.profiles.unlock() }
         guard canMutate() else { return nil }
         switch storage.readDetailed(account: backupAccount) {
+        case .found(let data):
+            guard storage.write(account: account, data: data) else { return nil }
+            return readLoad()
+        case .missing, .failed:
+            return rollbackToRescueLocked()
+        }
+    }
+
+    /// Копия повреждённого blob, если backup уже затёрт или отсутствует.
+    func rollbackToRescue() -> ProfileLoad? {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        guard canMutate() else { return nil }
+        return rollbackToRescueLocked()
+    }
+
+    private func rollbackToRescueLocked() -> ProfileLoad? {
+        switch storage.readDetailed(account: rescueAccount) {
         case .found(let data):
             guard storage.write(account: account, data: data) else { return nil }
             return readLoad()
@@ -360,7 +380,7 @@ final class ProfileStore {
             )
         case .missing:
             // Нет основного blob, но есть копия: это не первый запуск.
-            if backupAvailable() {
+            if backupAvailable() || rescueAvailable() {
                 return damagedLoad(surviving: ProfileState(), unknownVersion: false)
             }
             return ProfileLoad(
@@ -380,7 +400,7 @@ final class ProfileStore {
             state: surviving,
             damaged: true,
             unknownVersion: unknownVersion,
-            canRollback: backupAvailable()
+            canRollback: backupAvailable() || rescueAvailable()
         )
     }
 
@@ -403,6 +423,13 @@ final class ProfileStore {
         return false
     }
 
+    private func rescueAvailable() -> Bool {
+        if case .found = storage.readDetailed(account: rescueAccount) {
+            return true
+        }
+        return false
+    }
+
     private func currentRawData() -> Data? {
         if case .found(let data) = storage.readDetailed(account: account) {
             return data
@@ -418,9 +445,9 @@ final class ProfileStore {
         return nil
     }
 
-    private func write(_ state: ProfileState, allowDamaged: Bool = false) -> Bool {
+    private func write(_ state: ProfileState, allowDamaged: Bool = false, preserveBackup: Bool = false) -> Bool {
         if !allowDamaged, isDamagedNow() { return false }
-        if let current = currentRawData() {
+        if !preserveBackup, let current = currentRawData() {
             // Без копии предыдущего blob новую запись не делаем: иначе откат невозможен.
             guard storage.write(account: backupAccount, data: current) else {
                 return false
@@ -439,7 +466,7 @@ final class ProfileStore {
             guard let raw = String(data: data, encoding: .utf8) else { return true }
             return ProfileCodec.inspect(raw).damaged
         case .missing:
-            return backupAvailable()
+            return backupAvailable() || rescueAvailable()
         case .failed:
             return true
         }
