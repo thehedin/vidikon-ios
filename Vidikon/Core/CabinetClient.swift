@@ -15,14 +15,24 @@ final class CabinetClient {
     private var agreementId: String?
     /// Последний логин этой сессии: нужен форме обязательной смены пароля.
     private var lastLogin = ""
+    /// Поколение cookie: clearSession поднимает его, чтобы вход, уже
+    /// держащий mutex, не записал cookie поверх очистки.
+    private var sessionStamp = 0
 
     /// Параллельные входы затирали бы cookie друг друга: выполняем по одному.
     private let loginMutex = AsyncMutex()
 
     func login(login: String, password: String) async throws -> LoginResult {
+        try await withLoginLock {
+            try await loginLocked(login: login, password: password)
+        }
+    }
+
+    /// Общий замок входа, смены пароля и очистки сессии.
+    private func withLoginLock<T>(_ body: () async throws -> T) async throws -> T {
         await loginMutex.lock()
         do {
-            let result = try await loginLocked(login: login, password: password)
+            let result = try await body()
             await loginMutex.unlock()
             return result
         } catch {
@@ -32,6 +42,7 @@ final class CabinetClient {
     }
 
     private func loginLocked(login: String, password: String) async throws -> LoginResult {
+        var stamp = stateLock.withLock { sessionStamp }
         stateLock.withLock { lastLogin = login }
         // Cookie старой сессии не стираем заранее: при сетевом сбое повторный
         // вход не должен оставить живую сессию без cookie. Кэш кабинета от
@@ -41,14 +52,19 @@ final class CabinetClient {
             agreementId = nil
         }
         var start = try await fetch("/")
+        try abortIfSessionCleared(stamp)
         var csrf = csrfFrom(start.html)
         // Если кабинет уже открыт старой сессией, форму входа не покажут:
         // POST логина мог бы «успешно» вернуть чужой кабинет и выдать его за
         // вход нужным логином. Чистим сессию только после удачного запроса,
         // чтобы сетевой сбой не оставил текущую сессию без cookie.
         if csrf == nil || !looksLikeLogin(start) {
-            clearSession()
+            // Своя очистка внутри входа: штамп обновляем, иначе abort
+            // принял бы её за внешний wipe.
+            clearSessionLocked()
+            stamp = stateLock.withLock { sessionStamp }
             start = try await fetch("/")
+            try abortIfSessionCleared(stamp)
             csrf = csrfFrom(start.html)
         }
         guard let csrf else {
@@ -76,6 +92,7 @@ final class CabinetClient {
             // это именно неверный логин/пароль.
             return .failure(message: "Неверный логин или пароль")
         }
+        try abortIfSessionCleared(stamp)
         if looksLikeLogin(response) {
             // Капча после POST — не неверный пароль: честно объясняем причину.
             if hasCaptcha(response.html) {
@@ -97,6 +114,7 @@ final class CabinetClient {
         }
         do {
             let dashboard = try await loadDashboard()
+            try abortIfSessionCleared(stamp)
             stateLock.withLock {
                             cachedDashboard = dashboard
             }
@@ -107,6 +125,7 @@ final class CabinetClient {
             )
         } catch is PasswordChangeRequiredError {
             let form = try await passwordChangeForm()
+            try abortIfSessionCleared(stamp)
             let token = UUID().uuidString
             stateLock.withLock {
                             pendingChanges[token] = PendingChange(
@@ -125,6 +144,22 @@ final class CabinetClient {
     }
 
     func changePassword(
+        pendingToken: String,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String
+    ) async throws -> LoginResult {
+        try await withLoginLock {
+            try await changePasswordLocked(
+                pendingToken: pendingToken,
+                currentPassword: currentPassword,
+                newPassword: newPassword,
+                confirmPassword: confirmPassword
+            )
+        }
+    }
+
+    private func changePasswordLocked(
         pendingToken: String,
         currentPassword: String,
         newPassword: String,
@@ -153,6 +188,7 @@ final class CabinetClient {
             referer: CabinetEndpoint.baseURL + "/api.php?r=password/index"
         )
         if looksLikeLogin(response) {
+            // Уже держим loginMutex: login() здесь дал бы дедлок.
             let result = try await loginAfterPasswordChange(
                 loginName: pending.login,
                 newPassword: newPassword,
@@ -218,6 +254,24 @@ final class CabinetClient {
     }
 
     func changePasswordInSession(
+        form: PasswordChangeForm,
+        currentPassword: String,
+        newPassword: String,
+        confirmPassword: String,
+        loginName: String
+    ) async throws -> PasswordChangeResult {
+        try await withLoginLock {
+            try await changePasswordInSessionLocked(
+                form: form,
+                currentPassword: currentPassword,
+                newPassword: newPassword,
+                confirmPassword: confirmPassword,
+                loginName: loginName
+            )
+        }
+    }
+
+    private func changePasswordInSessionLocked(
         form: PasswordChangeForm,
         currentPassword: String,
         newPassword: String,
@@ -476,11 +530,10 @@ final class CabinetClient {
         let response = try await fetch(url.absoluteString)
         if looksLikeLogin(response) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(response)
-        // Форма смены всё ещё на странице или кабинет вернул ошибку текстом:
-        // отсутствие кнопки само по себе не доказывает успех.
-        let error = errorText(response.html)
-        if response.html.contains("changeTarBtn") || error != nil {
-            throw CabinetFailure(message: error ?? "Не удалось запланировать смену тарифа")
+        // Успех — только положительный маркер или возврат на step=1.
+        // Отсутствие changeTarBtn само по себе ничего не доказывает.
+        if !tariffChangeSucceeded(response.html, url: response.url) {
+            throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
         stateLock.withLock { cachedDashboard = nil }
@@ -635,11 +688,26 @@ final class CabinetClient {
     }
 
     func clearSession() {
+        // Синхронный вызов с UI: mutex здесь не ждём, иначе MainActor
+        // мог бы встать, пока login держит замок. Штамп отменяет запись
+        // cookie уже идущим входом.
+        clearSessionLocked()
+    }
+
+    private func clearSessionLocked() {
         cookies.removeAll()
         stateLock.withLock {
-                    pendingChanges.removeAll()
-                    cachedDashboard = nil
-                    agreementId = nil
+            sessionStamp += 1
+            pendingChanges.removeAll()
+            cachedDashboard = nil
+            agreementId = nil
+        }
+    }
+
+    private func abortIfSessionCleared(_ stamp: Int) throws {
+        let current = stateLock.withLock { sessionStamp }
+        if current != stamp {
+            throw CancellationError()
         }
     }
 
@@ -679,7 +747,8 @@ final class CabinetClient {
 
     private func attemptLogin(_ loginName: String, _ password: String) async throws -> LoginResult {
         do {
-            return try await login(login: loginName, password: password)
+            // Вызывается из смены пароля, которая уже держит loginMutex.
+            return try await loginLocked(login: loginName, password: password)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -694,6 +763,8 @@ final class CabinetClient {
             }
         } else if case .success = result {
             // Пароль сменён: старый pending с CSRF больше не нужен.
+            stateLock.withLock { pendingChanges[token] = nil }
+        } else if case .failure(_, let changed) = result, changed {
             stateLock.withLock { pendingChanges[token] = nil }
         }
     }
