@@ -45,10 +45,7 @@ final class Wave3SessionPolicyTests: XCTestCase {
             ServiceAccount(login: "a", tariff: nil, rent: "н/д", status: nil, address: nil),
             ServiceAccount(login: "b", tariff: nil, rent: "500", status: nil, address: nil),
         ]
-        XCTAssertTrue(accounts.contains {
-            !($0.rent ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && parseMoney($0.rent) == nil
-        })
+        XCTAssertTrue(unparsedRentSkipsBalanceOnly(accounts))
         let observation = PaymentObservation(seen: [], baselineReady: true)
         let payment = Payment(date: "23.12.2026", amount: "100", status: "зачислен", paymentId: "1")
         let plan = observePayments([payment], observation)
@@ -343,5 +340,123 @@ final class Wave3Priority2Tests: XCTestCase {
     func testCabinetCalendarStaysGregorian() {
         let calendar = CabinetUIState.cabinetCalendar()
         XCTAssertEqual(calendar.identifier, .gregorian)
+    }
+
+    func testNeighborOperationKeepsTheSameEpoch() {
+        XCTAssertEqual(sessionOpEpochForNewWork(4), 4)
+        XCTAssertEqual(sessionOpEpochAfterInvalidate(4), 5)
+        XCTAssertTrue(sessionOpClearsBusyOnCancel(captured: 4, current: 4))
+        XCTAssertFalse(sessionOpClearsBusyOnCancel(captured: 4, current: 5))
+        XCTAssertTrue(sessionOpStillCurrent(captured: 4, current: 4, cancelled: false))
+    }
+
+    func testRemovingActiveProfileClearsSessionBeforeSwitch() {
+        XCTAssertTrue(profileRemovalClearsSessionBeforeSwitch(removedActive: true))
+        XCTAssertFalse(profileRemovalClearsSessionBeforeSwitch(removedActive: false))
+        XCTAssertTrue(profileSwitchRequiresSetActive(true))
+        XCTAssertFalse(profileSwitchRequiresSetActive(false))
+    }
+
+    func testCancelledURLErrorBecomesCancellation() {
+        let cancelled = mappedTransportFailure(URLError(.cancelled), oversized: false)
+        XCTAssertTrue(cancelled is CancellationError)
+        let oversized = mappedTransportFailure(URLError(.cancelled), oversized: true)
+        XCTAssertEqual((oversized as? CabinetFailure)?.message, "Ответ кабинета слишком большой")
+        let timeout = mappedTransportFailure(URLError(.timedOut), oversized: false)
+        XCTAssertEqual((timeout as? URLError)?.code, .timedOut)
+    }
+
+    func testPendingChangeDiesWithSessionStamp() {
+        XCTAssertTrue(pendingChangeBelongsToSession(tokenStamp: 3, sessionStamp: 3))
+        XCTAssertFalse(pendingChangeBelongsToSession(tokenStamp: 3, sessionStamp: 4))
+        XCTAssertFalse(pendingChangeBelongsToSession(tokenStamp: nil, sessionStamp: 3))
+    }
+
+    func testCaptchaFallsBackToSiteKeyForV3() {
+        XCTAssertEqual(CaptchaTokenProvider.captchaExecuteMode(widgetCount: 1, siteKey: nil), "widget")
+        XCTAssertEqual(CaptchaTokenProvider.captchaExecuteMode(widgetCount: 0, siteKey: "abc"), "sitekey")
+        XCTAssertEqual(CaptchaTokenProvider.captchaExecuteMode(widgetCount: 0, siteKey: "  "), "none")
+    }
+
+    func testEmptyMarketCatalogGetsAMessage() {
+        XCTAssertEqual(emptyMarketCatalogMessage(isEmpty: true), "В каталоге пока нет тарифов")
+        XCTAssertNil(emptyMarketCatalogMessage(isEmpty: false))
+        XCTAssertEqual(emptyMarketProductsMessage(isEmpty: true), "В этой подборке пока нет тарифов")
+        XCTAssertNil(emptyMarketProductsMessage(isEmpty: false))
+    }
+
+    func testVkResolutionKeepsFeedOrder() {
+        let client = VkClient()
+        let urls = [
+            "https://vk.cc/b",
+            "https://example.com/skip",
+            "https://vk.cc/a",
+            "https://vk.cc/b",
+            "https://vk.cc/c",
+        ]
+        XCTAssertEqual(
+            orderedVkResolutionTargets(urls, needsResolution: client.needsResolution),
+            ["https://vk.cc/b", "https://vk.cc/a", "https://vk.cc/c"]
+        )
+    }
+
+    func testStaleConnectGenerationIsIgnored() {
+        XCTAssertTrue(connectWorkStillCurrent(captured: 2, current: 2))
+        XCTAssertFalse(connectWorkStillCurrent(captured: 2, current: 3))
+    }
+
+    func testWipeCancelClearsSubmittedScheduleFlag() {
+        let flags = notificationScheduleFlagsAfterCancel()
+        XCTAssertFalse(flags.submittedThisLaunch)
+        XCTAssertTrue(flags.cancelRequested)
+    }
+
+    func testCabinetLoadChecksPendingPaymentWhenSessionExists() {
+        XCTAssertTrue(shouldCheckPendingCreditAfterCabinetLoad(hasToken: true))
+        XCTAssertFalse(shouldCheckPendingCreditAfterCabinetLoad(hasToken: false))
+    }
+
+    func testCabinetPeriodIsComputedForEachNewState() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let first = calendar.date(from: DateComponents(year: 2026, month: 12, day: 23))!
+        let nextDay = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24))!
+        let firstPeriod = CabinetUIState.defaultPeriod(now: first, calendar: calendar)
+        let nextPeriod = CabinetUIState.defaultPeriod(now: nextDay, calendar: calendar)
+        XCTAssertEqual(firstPeriod.1, "2026-12-23")
+        XCTAssertEqual(nextPeriod.1, "2026-12-24")
+        let state = CabinetUIState()
+        let fresh = CabinetUIState.defaultPeriod()
+        XCTAssertEqual(state.periodFrom, fresh.0)
+        XCTAssertEqual(state.periodTo, fresh.1)
+    }
+
+    func testDeniedNotificationPermissionOpensSettings() {
+        XCTAssertTrue(notificationMasterDeniedOpensSettings(granted: false))
+        XCTAssertFalse(notificationMasterDeniedOpensSettings(granted: true))
+    }
+
+    func testCancelledPinDialogDoesNotApplyVerifyResult() {
+        XCTAssertFalse(pinDialogResultApplies(cancelled: true))
+        XCTAssertTrue(pinDialogResultApplies(cancelled: false))
+    }
+
+    func testPaymentWebViewDoesNotKeepGatewayCookies() {
+        XCTAssertFalse(paymentGatewayUsesPersistentStore())
+    }
+
+    func testConnectResponseLimitIsFiveMegabytes() {
+        XCTAssertFalse(connectResponseExceedsLimit(ConnectClient.maxResponseBytes))
+        XCTAssertTrue(connectResponseExceedsLimit(ConnectClient.maxResponseBytes + 1))
+    }
+
+    func testUnparsedRentIsDetectedWithoutBlockingPayments() {
+        let accounts = [
+            ServiceAccount(login: "a", tariff: nil, rent: "н/д", status: nil, address: nil),
+        ]
+        XCTAssertTrue(unparsedRentSkipsBalanceOnly(accounts))
+        XCTAssertFalse(unparsedRentSkipsBalanceOnly([
+            ServiceAccount(login: "b", tariff: nil, rent: "500", status: nil, address: nil),
+        ]))
     }
 }
