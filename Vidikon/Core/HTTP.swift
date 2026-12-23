@@ -182,6 +182,8 @@ func cabinetURL(_ path: String) -> URL? {
 func isCabinetURL(_ url: URL) -> Bool {
     url.scheme?.lowercased() == "https"
         && url.host?.caseInsensitiveCompare(CabinetEndpoint.host) == .orderedSame
+        // Другой порт того же хоста кабинетом не считаем.
+        && (url.port == nil || url.port == 443)
 }
 
 func resolveRedirect(location: String?, base: URL) -> URL? {
@@ -203,19 +205,47 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
     private final class State {
         var data = Data()
         var response: HTTPURLResponse?
-        var continuation: CheckedContinuation<Response, Error>?
-        var resumed = false
         let maxBytes: Int
         let url: URL
+
+        /// continuation ставится после создания задачи: результат мог прийти
+        /// раньше (например, мгновенная отмена), поэтому его придерживаем.
+        private let stateLock = NSLock()
+        private var continuation: CheckedContinuation<Response, Error>?
+        private var pendingResult: Swift.Result<Response, Error>?
+        private var resumed = false
 
         init(maxBytes: Int, url: URL) {
             self.maxBytes = maxBytes
             self.url = url
         }
 
+        func attach(_ value: CheckedContinuation<Response, Error>) {
+            stateLock.lock()
+            if let pendingResult, !resumed {
+                resumed = true
+                stateLock.unlock()
+                value.resume(with: pendingResult)
+                return
+            }
+            continuation = value
+            stateLock.unlock()
+        }
+
         func finish(_ result: Swift.Result<Response, Error>) {
-            guard !resumed, let continuation else { return }
+            stateLock.lock()
+            if resumed {
+                stateLock.unlock()
+                return
+            }
+            guard let continuation else {
+                if pendingResult == nil { pendingResult = result }
+                stateLock.unlock()
+                return
+            }
             resumed = true
+            self.continuation = nil
+            stateLock.unlock()
             continuation.resume(with: result)
         }
     }
@@ -275,14 +305,20 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
             return mocked
         }
         #endif
-        return try await withCheckedThrowingContinuation { continuation in
-            let task = session.dataTask(with: request)
-            let state = State(maxBytes: maxBytes, url: url)
-            state.continuation = continuation
-            lock.lock()
-            states[task.taskIdentifier] = state
-            lock.unlock()
-            task.resume()
+        let task = session.dataTask(with: request)
+        let state = State(maxBytes: maxBytes, url: url)
+        lock.lock()
+        states[task.taskIdentifier] = state
+        lock.unlock()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.attach(continuation)
+                task.resume()
+            }
+        } onCancel: {
+            // Отмена Swift Task должна остановить и сетевой запрос,
+            // а не ждать таймаута.
+            task.cancel()
         }
     }
 

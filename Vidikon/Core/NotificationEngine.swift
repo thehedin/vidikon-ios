@@ -206,7 +206,8 @@ func mergePaymentKeys(_ known: [String], _ seen: Set<String>) -> Set<String> {
 
 func paymentText(_ payments: [Payment]) -> String {
     let amounts = payments.map { parseMoney($0.amount) }
-    if amounts.allSatisfy({ $0 != nil }) {
+    // Нулевая/неразобранная сумма не должна превращаться в «0 рублей».
+    if amounts.allSatisfy({ $0 != nil }), amounts.compactMap({ $0 }).reduce(0, +) > 0 {
         let total = amounts.compactMap { $0 }.reduce(0, +)
         if payments.count == 1 {
             return "Новый платёж на сумму \(formatRubles(total))"
@@ -611,6 +612,7 @@ final class NotificationEngine {
             // Пустой разбор не считаем проверкой: иначе сбойный ответ VK
             // откладывал бы новости на полный интервал.
             if let posts = try? await VkClient().latestPosts(), !posts.isEmpty {
+                if Task.isCancelled { return }
                 await publishNews(posts)
             }
         }
@@ -627,7 +629,7 @@ final class NotificationEngine {
             return
         }
         for profile in saved {
-            if WipeState.isPending() { return }
+            if WipeState.isPending() || Task.isCancelled { return }
             await processProfile(
                 id: profile.id,
                 login: profile.login,
@@ -812,10 +814,15 @@ final class NotificationEngine {
             }
         }
         if runPayments, let paymentItems {
-            let plan = observePayments(paymentItems, PaymentObservation(
-                seen: scoped.seenPaymentKeys,
-                baselineReady: scoped.paymentBaselineReady
-            ))
+            // Читаем под тем же lock, под которым пишем: иначе параллельная
+            // проверка заявки успевает пометить платёж увиденным.
+            let observation = VidikonLocks.notifications.withLock {
+                PaymentObservation(
+                    seen: scoped.seenPaymentKeys,
+                    baselineReady: scoped.paymentBaselineReady
+                )
+            }
+            let plan = observePayments(paymentItems, observation)
             var shown = true
             if let text = plan.text {
                 shown = await NotificationPoster.showPayment(
