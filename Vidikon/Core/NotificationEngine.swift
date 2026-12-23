@@ -154,6 +154,18 @@ func unparsedRentSkipsBalanceOnly(_ accounts: [ServiceAccount]) -> Bool {
     }
 }
 
+/// Проверка баланса состоялась, даже если сумму или аренду не разобрать:
+/// иначе каждый BG-запуск снова логинился бы в кабинет.
+func balanceCheckShouldAdvance(parsedBalance: Bool, parsedRent: Bool) -> Bool {
+    _ = parsedBalance
+    _ = parsedRent
+    return true
+}
+
+func mergedSeenPaymentKeys(planned: Set<String>, current: Set<String>, known: [String]) -> Set<String> {
+    mergePaymentKeys(known, planned.union(current))
+}
+
 func notificationScheduleFlagsAfterCancel() -> (submittedThisLaunch: Bool, cancelRequested: Bool) {
     (false, true)
 }
@@ -680,6 +692,17 @@ final class NotificationEngine {
             lastBalanceCheckAt: 0,
             balanceNotifiedCycle: nil
         )
+        if Task.isCancelled { return }
+        // Сначала кабинет: зависшая лента VK не должна съедать бюджет BG-задачи
+        // до проверки баланса и платежей.
+        if preferences.balance || preferences.payments {
+            await syncCabinetProfiles(
+                saved: saved,
+                legacyCredentials: legacyCredentials,
+                preferences: preferences
+            )
+        }
+        if Task.isCancelled { return }
         if decision.checkNews {
             // Пустой разбор не считаем проверкой: иначе сбойный ответ VK
             // откладывал бы новости на полный интервал.
@@ -689,7 +712,13 @@ final class NotificationEngine {
                 await publishNews(posts)
             }
         }
-        if Task.isCancelled { return }
+    }
+
+    private func syncCabinetProfiles(
+        saved: [Profile],
+        legacyCredentials: (String, String)?,
+        preferences: NotificationPreferences
+    ) async {
         guard preferences.balance || preferences.payments else { return }
         if saved.isEmpty, let legacyCredentials {
             if Task.isCancelled { return }
@@ -850,10 +879,19 @@ final class NotificationEngine {
         if Task.isCancelled { return }
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
         if Task.isCancelled { return }
-        if runBalance, let dashboard, let monthPayments, !dashboard.accounts.isEmpty, parseMoney(dashboard.balance.balance) != nil {
-            if unparsedRentSkipsBalanceOnly(dashboard.accounts) {
-                // Сумму не проверить, но и «всё списано» утверждать нельзя:
-                // баланс проверим позже. Платежи этот отказ не блокирует.
+        if runBalance, let dashboard, let monthPayments {
+            let parsedBalance = parseMoney(dashboard.balance.balance) != nil
+            let parsedRent = !unparsedRentSkipsBalanceOnly(dashboard.accounts)
+            if dashboard.accounts.isEmpty || !parsedBalance || !parsedRent {
+                // Сумму не проверить, но и «всё списано» утверждать нельзя.
+                // Метку всё равно двигаем: иначе каждый BG-запуск снова логинится.
+                if balanceCheckShouldAdvance(parsedBalance: parsedBalance, parsedRent: parsedRent) {
+                    VidikonLocks.notifications.withLock {
+                        if mayTouchState(profileId: id) {
+                            scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+                        }
+                    }
+                }
             } else {
                 let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
                 let decision = balanceDecision(
@@ -924,8 +962,12 @@ final class NotificationEngine {
                 // Уведомление не показано — платежи не помечаем увиденными
                 // и метку времени не ставим: попытка повторится в следующем запуске.
                 guard shown else { return }
-                scoped.seenPaymentKeys = plan.observation.seen
-                scoped.paymentBaselineReady = plan.observation.baselineReady
+                scoped.seenPaymentKeys = mergedSeenPaymentKeys(
+                    planned: plan.observation.seen,
+                    current: scoped.seenPaymentKeys,
+                    known: paymentItems.compactMap(paymentKey)
+                )
+                scoped.paymentBaselineReady = plan.observation.baselineReady || scoped.paymentBaselineReady
                 scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
             }
         }
