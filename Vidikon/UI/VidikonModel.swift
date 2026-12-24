@@ -272,6 +272,43 @@ func wipeClearsNewsTask() -> Bool { true }
 
 func wipeClearsNotificationOpenPending() -> Bool { true }
 
+func wipeClearsConnectTask() -> Bool { true }
+
+/// Deep-link готов только при снятом замке и свободной сессии.
+/// Истечение ожидания само по себе готовностью не считается.
+func notificationDeepLinkIsReady(
+    locked: Bool,
+    pendingToken: String?,
+    profilesLoaded: Bool,
+    sessionBusy: Bool,
+    autoLoggingIn: Bool
+) -> Bool {
+    !locked
+        && pendingToken == nil
+        && profilesLoaded
+        && !sessionBusy
+        && !autoLoggingIn
+}
+
+/// После таймаута вкладку и абонента меняем только если deep-link
+/// реально готов и замок не закрывает кабинет.
+func notificationDeepLinkMayApply(ready: Bool, locked: Bool) -> Bool {
+    ready && !locked
+}
+
+/// Закрытие шлюза без прогресса гасит заявку только того абонента,
+/// который открыл окно. Чужая живая заявка остаётся.
+func pendingPaymentMayClearOnAbandonedClose(
+    progressed: Bool,
+    profileBusy: Bool,
+    gatewayProfileId: String?,
+    pendingProfileId: String
+) -> Bool {
+    guard !progressed, !profileBusy else { return false }
+    guard let gatewayProfileId else { return false }
+    return gatewayProfileId == pendingProfileId
+}
+
 func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
     !sceneActive && (pinEnabled || corrupted)
 }
@@ -438,6 +475,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var opEpoch = 0
     /// Deep-link или смена абонента, отложенные пока открыт шлюз оплаты.
     private var deferredProfileSwitch: (id: String, silent: Bool)?
+    /// Абонент, для которого открыт шлюз: закрытие окна не должно гасить
+    /// живую заявку другого профиля.
+    private var paymentGatewayProfileId: String?
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
     private var initialized = false
@@ -926,6 +966,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentMessageSuccess = false
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
+        paymentGatewayProfileId = nil
     }
 
     func submitPayment(sum: String, email: String) {
@@ -945,6 +986,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 rememberPendingPayment(sum)
                 state.paymentBusy = false
                 state.paymentGatewayUrl = url
+                // Запоминаем владельца окна до возможной смены абонента.
+                paymentGatewayProfileId = state.activeProfileId ?? legacyProfileId
             } catch is SessionExpiredError {
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -991,6 +1034,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      * закроет тихая проверка при возвращении в приложение или срок жизни).
      */
     func paymentWindowClosed(progressed: Bool) {
+        let gatewayProfileId = paymentGatewayProfileId
+        paymentGatewayProfileId = nil
         state.paymentGatewayUrl = nil
         let deferred = deferredProfileSwitch
         deferredProfileSwitch = nil
@@ -1002,7 +1047,16 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             } else {
                 // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
                 // не показываем «Ожидание зачисления...» при следующем возвращении.
-                clearPendingPayment()
+                // Чужая живая заявка (другой абонент) при этом не гасится.
+                let pendingProfileId = state.activeProfileId ?? legacyProfileId
+                if pendingPaymentMayClearOnAbandonedClose(
+                    progressed: progressed,
+                    profileBusy: state.profileBusy,
+                    gatewayProfileId: gatewayProfileId,
+                    pendingProfileId: pendingProfileId
+                ) {
+                    clearPendingPayment()
+                }
             }
         }
         if let deferred {
@@ -2076,8 +2130,16 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         let outcome = WipeService().wipe()
         vkTask?.cancel()
         if wipeClearsNewsTask() { vkTask = nil }
+        // Иначе доработавшая заявка на подключение запишет улицы и busy
+        // уже в пустое состояние после wipe.
+        if wipeClearsConnectTask() {
+            connectTask?.cancel()
+            connectTask = nil
+            connectGeneration += 1
+        }
         resultPollJob?.cancel()
         resultPollJob = nil
+        paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
         backup = nil
@@ -2305,6 +2367,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentForm = nil
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
+        paymentGatewayProfileId = nil
         state.paymentResult = nil
         state.paymentBusy = false
         state.paymentMessage = nil
@@ -2489,6 +2552,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         deferredProfileSwitch = nil
         resultPollJob?.cancel()
         resultPollJob = nil
+        paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
         backup = nil
