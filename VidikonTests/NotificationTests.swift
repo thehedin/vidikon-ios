@@ -166,6 +166,27 @@ final class NotificationTests: XCTestCase {
             matchPendingPayment(payments: sameDay, seenKeys: [], startedAt: startedAt, expectedSum: "250,00")?.paymentId,
             "22"
         )
+        // Отрицание известных статусов зачисления не должно закрывать заявку.
+        XCTAssertFalse(paymentIsCredited("Не принят"))
+        XCTAssertFalse(paymentIsCredited("Не выполнен"))
+        XCTAssertFalse(paymentIsCredited("Не проведён"))
+        XCTAssertFalse(paymentIsCredited("Не проведен"))
+        XCTAssertTrue(paymentIsCredited("Принят"))
+        XCTAssertNil(matchPendingPayment(
+            payments: [Payment(date: "15 декабря 2026", amount: "100", status: "Не принят", paymentId: "10")],
+            seenKeys: [],
+            startedAt: startedAt
+        ))
+        XCTAssertNil(matchPendingPayment(
+            payments: [Payment(date: "15 декабря 2026", amount: "100", status: "Не выполнен", paymentId: "11")],
+            seenKeys: [],
+            startedAt: startedAt
+        ))
+        XCTAssertNil(matchPendingPayment(
+            payments: [Payment(date: "15 декабря 2026", amount: "100", status: "Не проведён", paymentId: "12")],
+            seenKeys: [],
+            startedAt: startedAt
+        ))
     }
 
     func testSyncIntervals() {

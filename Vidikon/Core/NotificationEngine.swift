@@ -184,7 +184,10 @@ func notificationScheduleFlagsAfterCancel() -> (submittedThisLaunch: Bool, cance
 func paymentIsCredited(_ status: String?) -> Bool {
     let value = status?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
     if value.isEmpty { return true }
-    let failed = ["отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен", "возврат"]
+    let failed = [
+        "отклон", "отмен", "ошиб", "неуспеш", "не оплачен", "не зачислен", "возврат",
+        "не принят", "не выполнен", "не провед",
+    ]
     return !failed.contains { value.contains($0) }
 }
 
