@@ -92,6 +92,20 @@ final class Wave5D7FixesTests: XCTestCase {
         XCTAssertEqual(store.lockoutRemaining(), 0, accuracy: 0.5)
     }
 
+    func testExpiredPauseStaysExpiredAfterRebootWithoutPriorCheck() {
+        let memory = Wave5D7MemoryPinStorage()
+        var uptime: TimeInterval = 1_000
+        var wall: TimeInterval = 10_000
+        let store = PinStore(storage: memory, uptime: { uptime }, wallNow: { wall })
+        XCTAssertTrue(store.enable(pin: "1234"))
+        for _ in 0..<5 { _ = store.verify(pin: "0000") }
+        // Пауза 30 с. Не вызываем lockoutRemaining/verify, пока время идёт.
+        wall += 40
+        uptime = 10
+        XCTAssertEqual(store.lockoutRemaining(), 0, accuracy: 0.5)
+        XCTAssertTrue(store.verify(pin: "1234"))
+    }
+
     func testCorrectPinClearsUnsavedLockoutWhenWriteFails() {
         let memory = Wave5D7MemoryPinStorage()
         var uptime: TimeInterval = 100
