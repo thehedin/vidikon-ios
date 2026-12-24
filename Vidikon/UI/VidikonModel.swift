@@ -287,6 +287,8 @@ func wipeClearsNotificationOpenPending() -> Bool { true }
 
 func wipeClearsConnectTask() -> Bool { true }
 
+func wipeClearsStartupTask() -> Bool { true }
+
 /// Deep-link готов только при снятом замке и свободной сессии.
 /// Истечение ожидания само по себе готовностью не считается.
 func notificationDeepLinkIsReady(
@@ -548,6 +550,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var paymentGatewayProfileId: String?
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
+    /// Холодный старт: wipe отменяет задачу, иначе migrateLegacy успеет записать пару.
+    private var startupTask: Task<Void, Never>?
     private var initialized = false
     /// Задачи оплаты/тарифа/проверки зачисления: wipe, смена абонента и
     /// потеря сессии отменяют их, а не только поднимают opEpoch.
@@ -572,12 +576,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         initialized = true
         let generation = self.generation
         let epoch = startupEpoch
-        Task {
+        startupTask = Task {
             let startup = await Task.detached {
                 VidikonModel.loadStartup(capturedGeneration: generation, epoch: epoch)
             }.value
             // Пока читалось хранилище, мог пройти полный выход: старое
             // состояние не должно вернуть удалённые профили и автовход.
+            guard !Task.isCancelled else { return }
             guard self.generation == generation else { return }
             security = PinStore().settings()
             guard let saved = startup.profiles else {
@@ -2208,6 +2213,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         bump()
         invalidateOps()
         deferredProfileSwitch = nil
+        if wipeClearsStartupTask() {
+            startupTask?.cancel()
+            startupTask = nil
+        }
         let outcome = WipeService().wipe()
         vkTask?.cancel()
         if wipeClearsNewsTask() { vkTask = nil }
@@ -2886,11 +2895,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     private nonisolated static func loadStartup(capturedGeneration: Int, epoch: StartupEpoch) -> Startup {
+        // Поколение Keychain фиксируем на старте: свежий snapshot после wipe
+        // снова совпал бы с текущим и записал бы уже стёртую легаси-пару.
+        let capturedMutationEpoch = ProfileMutationEpoch.snapshot()
         func mayWrite() -> Bool {
             startupMayWriteKeychain(
                 capturedGeneration: capturedGeneration,
                 currentGeneration: epoch.get(),
                 wipePending: WipeState.isPending()
+            )
+        }
+        func migrateLegacyIfAllowed(store: ProfileStore, login: String, password: String) -> Profile? {
+            guard mayWrite() else { return nil }
+            return store.migrateLegacy(
+                login: login,
+                password: password,
+                capturedGeneration: capturedMutationEpoch
             )
         }
         if WipeState.isPending() {
@@ -2903,9 +2923,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if !done { return Startup(profiles: nil, wipeRecovered: false) }
             let store = ProfileStore()
             if mayWrite() {
-                let captured = ProfileMutationEpoch.snapshot()
                 _ = LegacyCredentialStore().load().map {
-                    store.migrateLegacy(login: $0.0, password: $0.1, capturedGeneration: captured)
+                    migrateLegacyIfAllowed(store: store, login: $0.0, password: $0.1)
                 }
             }
             return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: true)
@@ -2921,10 +2940,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 _ = LegacyCredentialStore().clear()
             } else if store.state() == nil {
                 // Сбой чтения: легаси не стираем и не мигрируем поверх неизвестного blob.
-            } else if store.migrateLegacy(
+            } else if migrateLegacyIfAllowed(
+                store: store,
                 login: legacy.0,
-                password: legacy.1,
-                capturedGeneration: ProfileMutationEpoch.snapshot()
+                password: legacy.1
             ) != nil {
                 // Миграция реально сохранилась — легаси можно стереть.
                 _ = LegacyCredentialStore().clear()
