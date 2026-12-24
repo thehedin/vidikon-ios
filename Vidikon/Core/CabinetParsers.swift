@@ -757,12 +757,29 @@ func tariffChangeSucceeded(_ html: String, url: String) -> Bool {
     if parseTariffChangeInfo(html) != nil { return false }
     if errorText(html) != nil { return false }
     if looksLikeLogin(CabinetPage(html: html, url: url)) { return false }
+    // Явный отказ «Тариф не изменён» важнее эвристики step=1: кабинет часто
+    // возвращает тот же список учёток и при неудачной смене.
+    if tariffChangeUnchangedText(html) { return false }
     if tariffChangeSuccessText(html) { return true }
     // Кабинет после планирования часто возвращает список учёток step=1.
     let onTariffFlow = url.range(of: "tariffChanging", options: .caseInsensitive) != nil
         || html.range(of: "tariffChanging", options: .caseInsensitive) != nil
     if onTariffFlow, !parseTariffChangeAccounts(html).isEmpty { return true }
     return false
+}
+
+/// Явное «не изменён» / «не сменён» в сообщении кабинета — не успех.
+func tariffChangeUnchangedText(_ html: String) -> Bool {
+    guard let doc = Soup.parse(html) else { return false }
+    let nodes = doc.sel(".alert-success, .alert, .page-message, .alert-error, .error, .errorSummary")
+    if nodes.contains(where: { node in
+        let text = normalizeAlert(node.textValue()).lowercased()
+        return text.contains("не измен") || text.contains("не смен")
+    }) {
+        return true
+    }
+    let body = normalizeAlert(doc.textValue()).lowercased()
+    return body.contains("тариф не измен") || body.contains("тариф не смен")
 }
 
 private func tariffChangeSuccessText(_ html: String) -> Bool {
