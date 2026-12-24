@@ -45,64 +45,76 @@ struct VidikonRoot: View {
         ].joined(separator: "|")
     }
 
+    /// Замок или экран повреждённой защиты закрывают кабинет: нижний слой
+    /// нельзя оставлять в VoiceOver и в hit testing.
+    private var pinCoverVisible: Bool {
+        model.security.corrupted || lock.isLocked
+    }
+
     var body: some View {
         ZStack {
-            VidikonPalette.canvas.ignoresSafeArea()
-            if !model.state.profilesLoaded {
-                SplashView()
-            } else if model.state.pendingToken != nil {
-                // Требование смены пароля важнее уже открытой сессии: оно может
-                // прийти при фоновом повторном входе, когда token ещё не сброшен.
-                ForcePasswordView()
-            } else if model.state.token == nil && model.state.autoLoggingIn {
-                // Автовход по сохранённому профилю: стартовый флоу не мелькаем —
-                // брендовый сплэш, пока сессия восстанавливается.
-                SplashView()
-            } else if model.state.profilesDamaged {
-                // Повреждение нельзя показывать как обычный пустой список:
-                // сначала явное решение пользователя.
-                ProfileDamageView()
-            } else if model.state.token == nil {
-                StartFlowView()
-            } else if model.greetingActive {
-                // Под приветствием остаётся фон предыдущего экрана: логин
-                // при ручном входе, брендовый сплэш при автовходе —
-                // круг-приветствие раскрывается прямо поверх него.
-                ZStack {
-                    // Фон выбирается по источнику входа: autoLoggingIn к этому
-                    // моменту уже погашен, поэтому отдельный флаг.
-                    if model.greetingFromAutoLogin {
-                        SplashView()
-                    } else {
-                        LoginView()
+            // Кабинет, оплата и стартовые экраны — под замком. Сам LockScreen
+            // и CorruptedProtectionView остаются доступными.
+            ZStack {
+                VidikonPalette.canvas.ignoresSafeArea()
+                if !model.state.profilesLoaded {
+                    SplashView()
+                } else if model.state.pendingToken != nil {
+                    // Требование смены пароля важнее уже открытой сессии: оно может
+                    // прийти при фоновом повторном входе, когда token ещё не сброшен.
+                    ForcePasswordView()
+                } else if model.state.token == nil && model.state.autoLoggingIn {
+                    // Автовход по сохранённому профилю: стартовый флоу не мелькаем —
+                    // брендовый сплэш, пока сессия восстанавливается.
+                    SplashView()
+                } else if model.state.profilesDamaged {
+                    // Повреждение нельзя показывать как обычный пустой список:
+                    // сначала явное решение пользователя.
+                    ProfileDamageView()
+                } else if model.state.token == nil {
+                    StartFlowView()
+                } else if model.greetingActive {
+                    // Под приветствием остаётся фон предыдущего экрана: логин
+                    // при ручном входе, брендовый сплэш при автовходе —
+                    // круг-приветствие раскрывается прямо поверх него.
+                    ZStack {
+                        // Фон выбирается по источнику входа: autoLoggingIn к этому
+                        // моменту уже погашен, поэтому отдельный флаг.
+                        if model.greetingFromAutoLogin {
+                            SplashView()
+                        } else {
+                            LoginView()
+                        }
+                        GreetingView(
+                            name: greetingName(model.state.activeProfile?.fio),
+                            onFinished: { model.dismissGreeting() },
+                        )
                     }
-                    GreetingView(
-                        name: greetingName(model.state.activeProfile?.fio),
-                        onFinished: { model.dismissGreeting() },
+                } else {
+                    HomeView()
+                }
+                // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
+                // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
+                // возвращает на вкладку «Баланс» и показывает итог — но только
+                // если пользователь дошёл дальше страницы ввода карты.
+                if let gatewayUrl = model.state.paymentGatewayUrl {
+                    PaymentGatewayScreen(
+                        url: gatewayUrl,
+                        onClose: { progressed in
+                            model.paymentWindowClosed(progressed: progressed)
+                            model.applyNotificationTab(.balance)
+                        }
                     )
                 }
-            } else {
-                HomeView()
-            }
-            // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
-            // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
-            // возвращает на вкладку «Баланс» и показывает итог — но только
-            // если пользователь дошёл дальше страницы ввода карты.
-            if let gatewayUrl = model.state.paymentGatewayUrl {
-                PaymentGatewayScreen(
-                    url: gatewayUrl,
-                    onClose: { progressed in
-                        model.paymentWindowClosed(progressed: progressed)
-                        model.applyNotificationTab(.balance)
+                // Итог оплаты: крупный статус и свежий баланс при зачислении.
+                if let result = model.state.paymentResult {
+                    PaymentResultScreen(result: result) {
+                        model.dismissPaymentResult()
                     }
-                )
-            }
-            // Итог оплаты: крупный статус и свежий баланс при зачислении.
-            if let result = model.state.paymentResult {
-                PaymentResultScreen(result: result) {
-                    model.dismissPaymentResult()
                 }
             }
+            .accessibilityHidden(pinCoverVisible)
+            .allowsHitTesting(!pinCoverVisible)
             if model.security.corrupted {
                 CorruptedProtectionView()
             } else if lock.isLocked {
