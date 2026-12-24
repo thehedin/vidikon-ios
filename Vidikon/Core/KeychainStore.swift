@@ -369,6 +369,8 @@ final class ProfileStore {
         guard canMutate() else { return nil }
         switch storage.readDetailed(account: backupAccount) {
         case .found(let data):
+            // Повреждённую копию на main не кладём: иначе откат закрепит порчу.
+            guard backupBlobIsValid(data) else { return rollbackToRescueLocked() }
             guard storage.write(account: account, data: data) else { return nil }
             return readLoad()
         case .missing, .failed:
@@ -387,6 +389,7 @@ final class ProfileStore {
     private func rollbackToRescueLocked() -> ProfileLoad? {
         switch storage.readDetailed(account: rescueAccount) {
         case .found(let data):
+            guard backupBlobIsValid(data) else { return nil }
             guard storage.write(account: account, data: data) else { return nil }
             return readLoad()
         case .missing, .failed:
@@ -446,9 +449,9 @@ final class ProfileStore {
         guard stored < ProfileCodec.version else { return }
         let decoded = ProfileCodec.inspect(raw)
         guard !decoded.damaged else { return }
-        // Сначала копия v1 в backup: иначе сбой записи версии 2 оставит
-        // и main, и backup без исходного blob.
-        if let current = currentRawData() {
+        // На чтении backup не затираем: там может лежать предыдущий валидный blob.
+        // Копию v1 кладём только если backup ещё пуст.
+        if !backupAvailable(), let current = currentRawData() {
             guard storage.write(account: backupAccount, data: current) else { return }
         }
         // Пишем версию 2 напрямую: через write() чтение снова вызвало бы миграцию.
@@ -497,13 +500,14 @@ final class ProfileStore {
         let saved = storage.write(account: account, data: data)
         if saved {
             lastKnown = ProfileRules.sanitize(state.profiles, activeId: state.activeId)
-            // После успешной записи backup = только что сохранённый blob,
-            // иначе откат вернул бы предыдущую, а не последнюю целую копию.
-            if !preserveBackup {
-                _ = storage.write(account: backupAccount, data: data)
-            }
+            // backup остаётся предыдущим валидным blob: его записали до main.
         }
         return saved
+    }
+
+    private func backupBlobIsValid(_ data: Data) -> Bool {
+        guard let raw = String(data: data, encoding: .utf8) else { return false }
+        return !ProfileCodec.inspect(raw).damaged
     }
 
     /// Проверка повреждения без миграции: write() не должен переписывать blob.
