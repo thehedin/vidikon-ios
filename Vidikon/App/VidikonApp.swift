@@ -9,6 +9,14 @@ struct VidikonApp: App {
     private let router: NotificationRouter
     @Environment(\.scenePhase) private var scenePhase
 
+    private var curtainVisible: Bool {
+        privacyCurtainVisible(
+            sceneActive: scenePhase == .active,
+            pinEnabled: model.security.enabled,
+            corrupted: model.security.corrupted
+        )
+    }
+
     init() {
         if WipeState.isPending() {
             _ = WipeService().recoverIfNeeded()
@@ -44,10 +52,14 @@ struct VidikonApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
+                // Пока виден занавес, кабинет и замок под ним не должны
+                // попадать в VoiceOver и принимать касания.
                 VidikonRoot()
+                    .accessibilityHidden(curtainVisible)
+                    .allowsHitTesting(!curtainVisible)
                 // Снимок в переключателе приложений не должен показывать кабинет:
                 // на .inactive достаточно занавеса, замок по-прежнему на фоне.
-                if scenePhase != .active, model.security.enabled || model.security.corrupted {
+                if curtainVisible {
                     VidikonPalette.canvas
                         .ignoresSafeArea()
                         .overlay {
@@ -55,7 +67,11 @@ struct VidikonApp: App {
                                 .font(.system(size: 44))
                                 .foregroundStyle(VidikonPalette.primary)
                         }
-                        .accessibilityHidden(true)
+                        // Сам занавес остаётся доступным: VoiceOver видит его,
+                        // а не спрятанный кабинет.
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Видикон")
+                        .accessibilityAddTraits(.isModal)
                 }
             }
             .preferredColorScheme(.light)
