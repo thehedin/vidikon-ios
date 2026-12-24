@@ -295,6 +295,10 @@ func creditCheckMayRun(pendingToken: String?) -> Bool {
     pendingToken == nil
 }
 
+func profileMutationStillCurrent(captured: Int, current: Int) -> Bool {
+    captured == current
+}
+
 func notificationWaitShouldRestart(
     ready: Bool,
     timedOut: Bool,
@@ -2179,6 +2183,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.profileBusy = true
         state.profileMessage = nil
         Task {
+            let captured = self.generation
+            guard profileMutationStillCurrent(captured: captured, current: self.generation) else { return }
             guard let stored = profiles.load() else {
                 state.profileBusy = false
                 state.profileMessage = "Не удалось прочитать сохранённые профили"
@@ -2208,7 +2214,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 login: clean,
                 password: password
             )
-            await startProfile(temporary, adding: true)
+            let started = await startProfile(temporary, adding: true)
+            guard profileMutationStillCurrent(captured: started, current: self.generation) else { return }
         }
     }
 
@@ -2223,11 +2230,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.profileBusy = true
         state.profileMessage = nil
         Task {
+            let captured = self.generation
             guard let next = profiles.remove(id: id) else {
                 state.profileBusy = false
                 state.profileMessage = "Не удалось удалить профиль"
                 return
             }
+            guard profileMutationStillCurrent(captured: captured, current: self.generation) else { return }
             // Состояние и уведомления абонента чистим под общим с фоновым
             // движком локом: иначе параллельный синк успел бы показать
             // уведомление удалённого абонента или записать его состояние заново.
@@ -2259,7 +2268,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.activeProfileId = nil
             }
             if let active = next.active {
-                await startProfile(active, adding: false)
+                let started = await startProfile(active, adding: false)
+                guard profileMutationStillCurrent(captured: started, current: self.generation) else { return }
             } else {
                 state.activeProfileId = next.activeId
                 state.profileBusy = false
@@ -2561,11 +2571,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         subScreen = nil
     }
 
-    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
+    @discardableResult
+    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async -> Int {
         // Окно оплаты ещё открыто: вход другого абонента унёс бы заявку и итог.
         if !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
             state.profileBusy = false
-            return
+            return generation
         }
         let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
         let next = CabinetClient()
@@ -2580,16 +2591,16 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             result = try await next.login(login: target.login, password: target.password)
         } catch is CancellationError {
             if self.generation == generation { state.profileBusy = false }
-            return
+            return self.generation
         } catch {
-            guard self.generation == generation else { return }
+            guard self.generation == generation else { return self.generation }
             state.profileBusy = false
             state.profileMessage = silent
                 ? nil
                 : ((error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету")
-            return
+            return self.generation
         }
-        guard self.generation == generation else { return }
+        guard self.generation == generation else { return self.generation }
         switch result {
         case .success:
             // Пока ждали вход, могла стартовать операция со старым client:
@@ -2606,7 +2617,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                             ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей"
                             : "Не удалось сохранить профиль"
                     )
-                    return
+                    return self.generation
                 }
                 if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
                     clearSubscriberScopedState()
@@ -2622,7 +2633,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось переключить профиль"
-                    return
+                    return self.generation
                 }
                 guard let saved = profiles.state(),
                       sessionProfileMatchesLogin(saved, login: target.login)
@@ -2630,7 +2641,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось прочитать сохранённые профили"
-                    return
+                    return self.generation
                 }
                 if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
                     clearSubscriberScopedState()
@@ -2680,6 +2691,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.profileBusy = false
             state.profileMessage = silent ? nil : message
         }
+        return self.generation
     }
 
     /// Если смена абонента не подтвердилась, возвращаем прежний activeId в хранилище и UI.
