@@ -328,7 +328,7 @@ final class Wave3Priority2Tests: XCTestCase {
 
     func testBalanceFallbackSelector() {
         let html = #"<div class="balance">12,50 руб.</div>"#
-        XCTAssertEqual(parseBalance(html).balance, "12,50")
+        XCTAssertEqual(parseBalance(html)?.balance, "12,50")
     }
 
     func testPageMessageErrorIsReadWithoutTreatingSuccessAsFailure() {
