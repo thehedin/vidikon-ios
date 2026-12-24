@@ -145,6 +145,9 @@ func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {
         let rawDomain = cookie.domain.trimmingCharacters(in: .whitespacesAndNewlines)
         let domain = rawDomain.isEmpty ? fallbackHost : rawDomain
         let hostOnly = !setCookieHasDomainAttribute(value)
+        // Чужой Domain не принимаем: cookie кабинета живут только на
+        // cabinet.vidikon.tv и vidikon.tv.
+        if !cookieDomainAllowed(domain) { return nil }
         if !hostOnly && isPublicCookieSuffix(domain) { return nil }
         let path = cookie.path.isEmpty ? defaultCookiePath(for: url) : cookie.path
         return StoredCookie(
@@ -167,6 +170,12 @@ func defaultCookiePath(for url: URL) -> String {
     guard let slash = path.lastIndex(of: "/") else { return "/" }
     if slash == path.startIndex { return "/" }
     return String(path[..<slash])
+}
+
+/// Cookie принимаем только для кабинета и сайта провайдера.
+func cookieDomainAllowed(_ domain: String) -> Bool {
+    let clean = domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+    return clean == CabinetEndpoint.host || clean == "vidikon.tv"
 }
 
 /// Domain=tv / Domain=ru нельзя принимать: иначе cookie ушла бы на чужой хост той же зоны.
@@ -198,11 +207,18 @@ func splitSetCookieHeader(_ value: String) -> [String] {
     var index = trimmed.startIndex
     var inExpires = false
     var inQuotes = false
+    /// expires= — атрибут cookie, его ищем только после «;», не внутри значения.
+    var atAttribute = false
     let lower = trimmed.lowercased()
     while index < trimmed.endIndex {
         let ch = trimmed[index]
         if ch == "\"" { inQuotes.toggle() }
-        if !inQuotes, lower[index...].hasPrefix("expires=") { inExpires = true }
+        if !inQuotes, ch == ";" {
+            atAttribute = true
+        } else if atAttribute, !inQuotes, ch != " ", ch != "\t" {
+            if lower[index...].hasPrefix("expires=") { inExpires = true }
+            atAttribute = false
+        }
         if !inQuotes, ch == "," {
             if inExpires {
                 // Запятая внутри Expires=Wed, 21 Oct 2015... — не разделитель cookie.
@@ -236,10 +252,17 @@ func formBody(_ fields: [(String, String)]) -> Data {
 }
 
 func formEscape(_ value: String) -> String {
-    var allowed = CharacterSet.alphanumerics
-    allowed.insert(charactersIn: "-._*")
+    // Только ASCII: CharacterSet.alphanumerics пропускает кириллицу без percent-encoding.
+    let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._*")
     let percent = value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     return percent.replacingOccurrences(of: "%20", with: "+")
+}
+
+/// HTTPS и порт 443 (или порт по умолчанию). Другой порт и http не принимаем.
+func isSecureHTTPSURL(_ url: URL?) -> Bool {
+    guard let url else { return false }
+    guard url.scheme?.lowercased() == "https" else { return false }
+    return url.port == nil || url.port == 443
 }
 
 func cabinetURL(_ path: String) -> URL? {
@@ -345,11 +368,19 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
     /// Кабинет ходит без редиректов (политика безопасного адреса), страница
     /// ВКонтакте — с ними (Android-версия: OkHttp следует редиректам по умолчанию).
     private let followsRedirects: Bool
+    /// Дополнительный фильтр редиректа: маркет не уходит на http и чужой порт.
+    private let allowRedirect: ((URL) -> Bool)?
 
-    init(requestTimeout: TimeInterval, resourceTimeout: TimeInterval, followsRedirects: Bool = false) {
+    init(
+        requestTimeout: TimeInterval,
+        resourceTimeout: TimeInterval,
+        followsRedirects: Bool = false,
+        allowRedirect: ((URL) -> Bool)? = nil
+    ) {
         self.requestTimeout = requestTimeout
         self.resourceTimeout = resourceTimeout
         self.followsRedirects = followsRedirects
+        self.allowRedirect = allowRedirect
         super.init()
         _ = session
     }
@@ -404,7 +435,15 @@ final class LimitedHTTP: NSObject, URLSessionDataDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        completionHandler(followsRedirects ? request : nil)
+        guard followsRedirects, let url = request.url else {
+            completionHandler(nil)
+            return
+        }
+        if let allowRedirect, !allowRedirect(url) {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 
     func urlSession(
@@ -468,6 +507,11 @@ func mappedTransportFailure(_ error: Error, oversized: Bool) -> Error {
 }
 
 func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
+    // BOM смотрим раньше charset из заголовка: иначе UTF-8/UTF-16 с меткой
+    // разобрался бы заявленной windows-1251.
+    if let bomCharset = charsetFromBOM(data), let text = decode(data, charset: bomCharset) {
+        return text
+    }
     let payload = stripUTF8BOM(data)
     let charsetParameter = response.value(forHTTPHeaderField: "Content-Type")?
         .split(separator: ";")
@@ -477,9 +521,6 @@ func decodeBody(_ data: Data, response: HTTPURLResponse) -> String {
     // Optional.map вернул String? — снимаю опционал до сравнения.
     let headerCharset = charsetParameter?.lowercased()
     if let headerCharset, let text = decode(payload, charset: headerCharset) {
-        return text
-    }
-    if let bomCharset = charsetFromBOM(data), let text = decode(data, charset: bomCharset) {
         return text
     }
     if headerCharset == nil, let meta = charsetFromHTMLMeta(payload), let text = decode(payload, charset: meta) {

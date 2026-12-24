@@ -132,7 +132,7 @@ struct DateField: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(label).font(.caption2).foregroundStyle(VidikonPalette.onSurfaceVariant)
-                    Text(Self.iso(date))
+                    Text(isoDayString(date))
                 }
                 Spacer()
                 Image(systemName: "calendar")
@@ -150,14 +150,6 @@ struct DateField: View {
         .sheet(isPresented: $pickerShown) {
             DateSheet(initial: date) { date = $0 }
         }
-    }
-
-    private static func iso(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
     }
 }
 
@@ -192,7 +184,7 @@ private struct DateSheet: View {
             .padding(.horizontal)
             .padding(.bottom)
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -259,17 +251,9 @@ struct PaymentHistoryView: View {
             }
         }
         .onAppear {
-            from = date(model.state.periodFrom) ?? from
-            to = date(model.state.periodTo) ?? to
+            from = dateFromIsoDay(model.state.periodFrom) ?? from
+            to = dateFromIsoDay(model.state.periodTo) ?? to
         }
-    }
-
-    private func date(_ iso: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: iso)
     }
 }
 
@@ -434,7 +418,7 @@ struct TariffChangeConfirmView: View {
     private func applyDefaultDate() {
         guard !dateInitialized, let info = model.state.tariffChangeInfo else { return }
         let lower = firstOfNextMonth()
-        let proposed = parseISODate(info.defaultDate) ?? lower
+        let proposed = dateFromIsoDay(info.defaultDate) ?? lower
         date = clampDate(proposed, notBefore: lower)
         dateInitialized = true
     }
@@ -443,13 +427,6 @@ struct TariffChangeConfirmView: View {
         tariffChangeMinDate()
     }
 
-    private func parseISODate(_ iso: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.date(from: iso)
-    }
 }
 
 struct AddProfileView: View {
@@ -535,6 +512,7 @@ struct NotificationSettingsView: View {
                     ))
                     .labelsHidden()
                     .fixedSize()
+                    .accessibilityLabel("Получать уведомления")
                     Text("Получать уведомления")
                     Spacer()
                 }
@@ -545,6 +523,7 @@ struct NotificationSettingsView: View {
                             .labelsHidden()
                             .fixedSize()
                             .disabled(!masterOn)
+                            .accessibilityLabel("Новости")
                         Text("Новости")
                             .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
                         Spacer()
@@ -554,6 +533,7 @@ struct NotificationSettingsView: View {
                             .labelsHidden()
                             .fixedSize()
                             .disabled(!masterOn)
+                            .accessibilityLabel("Недостаточно средств на счете")
                         Text("Недостаточно средств на счете")
                             .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
                         Spacer()
@@ -563,6 +543,7 @@ struct NotificationSettingsView: View {
                             .labelsHidden()
                             .fixedSize()
                             .disabled(!masterOn)
+                            .accessibilityLabel("Новые платежи")
                         Text("Новые платежи")
                             .foregroundStyle(masterOn ? VidikonPalette.ink : VidikonPalette.onSurfaceVariant)
                         Spacer()
@@ -611,7 +592,7 @@ struct VoluntaryBlockView: View {
 
     var body: some View {
         let form = model.state.voluntaryForm
-        let startText = Self.cabinetDay(start)
+        let startText = cabinetDayString(start)
         let endText = voluntaryEndDate(startText, durationDays: days)
         let allowed = voluntaryStartDateAllowed(startText) && voluntaryDurationAllowed(days)
         ScrollView {
@@ -682,18 +663,13 @@ struct VoluntaryBlockView: View {
         guard !startInitialized, let form = model.state.voluntaryForm else { return }
         let range = voluntaryStartDateRange()
         var proposed: Date?
-        if let raw = form.startDate, let millis = voluntaryStartDateMillis(raw) {
-            proposed = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+        if let raw = form.startDate {
+            proposed = dateFromCabinetDay(raw)
         }
         // Кабинет отдаёт свою дату начала; если она вне допустимых границ —
         // клампим, чтобы не отправить заведомо неприемлемый день.
         start = proposed.map { min(max($0, range.lowerBound), range.upperBound) } ?? range.lowerBound
         startInitialized = true
-    }
-
-    private static func cabinetDay(_ date: Date) -> String {
-        let parts = CabinetUIState.cabinetCalendar().dateComponents([.year, .month, .day], from: date)
-        return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
     }
 
     private var previewShown: Binding<Bool> {
@@ -746,6 +722,7 @@ struct PinSettingsView: View {
                     .labelsHidden()
                     .fixedSize()
                     .disabled(busy)
+                    .accessibilityLabel("PIN-код")
                     Text("PIN-код")
                     Spacer()
                 }
@@ -760,6 +737,7 @@ struct PinSettingsView: View {
                         .labelsHidden()
                         .fixedSize()
                         .disabled(busy)
+                        .accessibilityLabel("Вход по Face ID")
                         Text("Вход по Face ID")
                         Spacer()
                     }
