@@ -609,10 +609,6 @@ final class NotificationEngine {
         return hasSubscribers()
     }
 
-    func runIfDue() async {
-        await performSync()
-    }
-
     private func handle(_ task: BGTask) {
         // setTaskCompleted должен вызваться ровно один раз: либо по итогу
         // работы, либо по истечении времени. Иначе система штрафует приложение.

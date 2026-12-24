@@ -39,10 +39,6 @@ func voluntaryEndDate(_ startDate: String, durationDays: Int) -> String {
     return formatter.string(from: end)
 }
 
-func voluntaryStartDate(_ millis: Int64) -> String {
-    makeCabinetDateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(millis) / 1000))
-}
-
 func voluntaryStartDateMillis(_ date: String) -> Int64? {
     guard let parsed = makeCabinetDateFormatter().date(from: date) else { return nil }
     return Int64((parsed.timeIntervalSince1970 * 1000).rounded())

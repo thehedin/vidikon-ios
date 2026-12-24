@@ -9,7 +9,6 @@ enum VidikonPalette {
     static let canvas = Color(red: 0.949, green: 0.949, blue: 0.949)      // #F2F2F2
     static let ink = Color(red: 0.122, green: 0.106, blue: 0.125)         // #1F1B20
     static let primary = Color(red: 0.0, green: 0.627, blue: 0.878)      // #00A0E0
-    static let primaryContainer = Color(red: 0.749, green: 0.902, blue: 0.969)   // #BFE6F7
     static let onPrimaryContainer = Color(red: 0.0, green: 0.204, blue: 0.294)   // #00344B
     static let secondaryContainer = Color(red: 0.827, green: 0.933, blue: 0.976) // #D3EEF9
     static let onSecondaryContainer = Color(red: 0.0, green: 0.204, blue: 0.294) // #00344B
@@ -555,7 +554,6 @@ struct LoginView: View {
     var onBack: (() -> Void)? = nil
     @State private var login = ""
     @State private var password = ""
-    @State private var revealPassword = false
 
     var body: some View {
         ScrollView(showsIndicators: false) {

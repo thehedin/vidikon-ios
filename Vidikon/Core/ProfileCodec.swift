@@ -17,7 +17,6 @@ struct ProfileDecodeResult: Equatable {
 enum ProfileCodec {
     /// Текущий формат записи. Версия 1 читается как старый blob без миграции полей.
     static let version = 2
-    static let legacyVersion = 1
 
     static func encode(_ state: ProfileState) -> String {
         let safe = ProfileRules.sanitize(state.profiles, activeId: state.activeId)

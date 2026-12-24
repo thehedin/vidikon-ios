@@ -478,21 +478,6 @@ struct HomeView: View {
         }
     }
 
-    private func subHeader(_ sub: HomeSubScreen) -> some View {
-        HStack {
-            Button { closeSub() } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.left")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Назад")
-                }
-            }
-            .buttonStyle(ChipButtonStyle(foreground: VidikonPalette.primary))
-            Text(sub.title).font(.title3)
-            Spacer()
-        }
-    }
-
     @ViewBuilder private func subContent(_ sub: HomeSubScreen) -> some View {
         switch sub {
         case .pay: PaymentFormView()
