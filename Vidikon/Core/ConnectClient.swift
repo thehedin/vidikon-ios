@@ -63,6 +63,14 @@ struct ConnectClient {
         let clean = host.lowercased()
         return clean == allowedHost || clean == "www.\(allowedHost)"
     }
+
+    /// Сайт провайдера только по HTTPS: http на том же хосте — понижение схемы.
+    static func isProviderURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        guard url.scheme?.lowercased() == "https" else { return false }
+        guard let host = url.host, isProviderHost(host) else { return false }
+        return url.port == nil || url.port == 443
+    }
     private static let browserUA =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
         "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -384,8 +392,8 @@ struct ConnectClient {
     }
 
     private func rejectForeignRedirect(_ response: URLResponse) throws {
-        guard let host = response.url?.host?.lowercased() else { return }
-        if !Self.isProviderHost(host) {
+        guard let url = response.url else { return }
+        if !Self.isProviderURL(url) {
             throw ConnectError(message: "Сайт провайдера перенаправил на чужой адрес")
         }
     }
@@ -402,8 +410,9 @@ private final class ConnectRedirectGuard: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        let host = request.url?.host?.lowercased() ?? ""
-        if host == "vidikon.tv" || host == "www.vidikon.tv" {
+        // Редирект принимаем только на https своего хоста: http на vidikon.tv
+        // открыл бы форму открытым текстом.
+        if ConnectClient.isProviderURL(request.url) {
             completionHandler(request)
         } else {
             completionHandler(nil)

@@ -76,7 +76,9 @@ final class MarketClient {
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
             }
-            if page.count < Self.pageSize { break }
+            // Пагинацию считаем по сырым items: один битый элемент не должен
+            // обрезать каталог, даже если разобранных записей стало меньше pageSize.
+            if !marketPageHasMore(rawCount: rawItemCount(body), pageSize: Self.pageSize) { break }
             offset += Self.pageSize
         }
         return result
@@ -100,7 +102,7 @@ final class MarketClient {
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
             }
-            if page.count < Self.pageSize { break }
+            if !marketPageHasMore(rawCount: rawItemCount(body), pageSize: Self.pageSize) { break }
             offset += Self.pageSize
         }
         return result
@@ -280,6 +282,16 @@ final class MarketClient {
         else { return nil }
         return items
     }
+
+    /// Число элементов страницы до отбрасывания битых записей.
+    func rawItemCount(_ body: String) -> Int {
+        responseItems(body)?.count ?? 0
+    }
+}
+
+/// Следующая страница нужна, пока VK отдал полную пачку сырых items.
+func marketPageHasMore(rawCount: Int, pageSize: Int) -> Bool {
+    rawCount >= pageSize
 }
 
 // --- Хелперы разбора JSON (небросающие, как в остальном проекте) ---
