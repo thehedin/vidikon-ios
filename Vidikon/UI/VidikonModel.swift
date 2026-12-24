@@ -289,6 +289,8 @@ func wipeClearsConnectTask() -> Bool { true }
 
 func wipeClearsStartupTask() -> Bool { true }
 
+func wipeClearsGreetingFromAutoLogin() -> Bool { true }
+
 /// Deep-link готов только при снятом замке и свободной сессии.
 /// Истечение ожидания само по себе готовностью не считается.
 func notificationDeepLinkIsReady(
@@ -2285,6 +2287,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         security = PinStore().settings()
         subScreen = nil
         greetingActive = false
+        if wipeClearsGreetingFromAutoLogin() {
+            greetingFromAutoLogin = false
+        }
         state = CabinetUIState()
         state.profilesLoaded = true
         state.wipePending = outcome != .completed
