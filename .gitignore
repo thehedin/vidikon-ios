@@ -6,6 +6,13 @@ SourcePackages/
 xcuserdata/
 *.xcresult
 .DS_Store
+*.bak
+*.orig
+*.swp
+*~
+*.log
+.idea/
+*.iml
 
 probe/
 backup/
