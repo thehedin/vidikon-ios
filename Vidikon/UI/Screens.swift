@@ -459,6 +459,8 @@ struct PinDots: View {
                 Circle().fill(index < filled ? VidikonPalette.primary : VidikonPalette.card).frame(width: 16, height: 16)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Введено \(filled) из 4 цифр PIN-кода")
     }
 }
 
