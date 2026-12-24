@@ -186,6 +186,7 @@ struct VidikonRoot: View {
         .tint(VidikonPalette.primary)
         .onAppear { model.initialize() }
         .task(id: notificationTaskID) {
+            while !Task.isCancelled {
             guard let request = model.pendingNotification else { return }
             // Ждём завершения блокировки и любой операции над сессией:
             // пока профиль/загрузка в процессе, переключать абонента и
@@ -196,13 +197,25 @@ struct VidikonRoot: View {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             guard !Task.isCancelled else { return }
-            // Таймаут не делает deep-link готовым: под замком кабинет
-            // не переключаем и вкладку не применяем, запрос не съедаем.
+            // После 60 с deep-link готов только при свободной сессии.
+            // Таймаут запрос не съедает: ожидание начинается снова.
+            guard !lock.isLocked,
+                  model.state.pendingToken == nil,
+                  model.state.profilesLoaded,
+                  !model.state.sessionBusy,
+                  !model.state.autoLoggingIn
+            else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
                 locked: lock.isLocked,
                 paymentGatewayOpen: model.state.paymentGatewayUrl != nil
-            ) else { return }
+            ) else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             // При тихом холодном старте сессии ещё может не быть:
             // поднимаем её без показа экрана входа и ошибок.
             if model.state.token == nil {
@@ -222,11 +235,23 @@ struct VidikonRoot: View {
                 }
             }
             guard !Task.isCancelled else { return }
+            guard !lock.isLocked,
+                  model.state.pendingToken == nil,
+                  model.state.profilesLoaded,
+                  !model.state.sessionBusy,
+                  !model.state.autoLoggingIn
+            else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
                 locked: lock.isLocked,
                 paymentGatewayOpen: model.state.paymentGatewayUrl != nil
-            ) else { return }
+            ) else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
                model.state.activeProfileId != profileId {
@@ -258,17 +283,26 @@ struct VidikonRoot: View {
                 ready: notificationDeepLinkReadyNow,
                 locked: lock.isLocked,
                 paymentGatewayOpen: model.state.paymentGatewayUrl != nil
-            ) else { return }
+            ) else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
                model.state.activeProfileId != profileId {
-                // Переключиться не удалось: вкладку чужому абоненту не
-                // открываем и запрос не съедаем — повтор после sessionBusy.
-                return
+                // Переключиться не удалось или лимит попыток исчерпан:
+                // вкладку чужому абоненту не открываем и запрос не съедаем.
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
             }
-            guard notificationTabMayApply(paymentGatewayOpen: model.state.paymentGatewayUrl != nil) else { return }
+            guard notificationTabMayApply(paymentGatewayOpen: model.state.paymentGatewayUrl != nil) else {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                continue
+            }
             model.applyNotificationTab(request.tab)
             model.consumeNotification()
+            return
+            }
         }
         .onChange(of: model.security.enabled) { enabled in
             if !enabled && !model.security.corrupted { lock.unlock() }

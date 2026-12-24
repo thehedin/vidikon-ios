@@ -3,6 +3,29 @@ import WebKit
 
 private let paymentCabinetHost = "cabinet.vidikon.tv"
 
+func paymentReturnClosesWindow(mainFrame: Bool, host: String?) -> Bool {
+    mainFrame && host?.lowercased() == paymentCabinetHost
+}
+
+func paymentNavigationMarksProgress(
+    mainFrame: Bool,
+    targetHost: String?,
+    startHost: String?,
+    navigationTypeIsOther: Bool
+) -> Bool {
+    guard mainFrame else { return false }
+    let target = targetHost?.lowercased()
+    let start = startHost?.lowercased()
+    if let target, target != start, target != paymentCabinetHost {
+        return true
+    }
+    return !navigationTypeIsOther
+}
+
+func paymentProgressResetsOnURLChange(previous: String?, next: String) -> Bool {
+    previous != next
+}
+
 /**
  * Нативное окно оплаты: шлюз открывается внутри приложения, поэтому
  * «вернуться в магазин» не выбрасывает пользователя в браузер. Ввод карты
@@ -45,6 +68,7 @@ struct PaymentGatewayScreen: View {
             PaymentWebView(
                 urlString: url,
                 holder: holder,
+                progressed: $progressed,
                 onProgressed: { progressed = true },
                 onReturnToCabinet: {
                     // Возврат шлюза на кабинет: платёжная сессия завершена.
@@ -78,6 +102,7 @@ final class PaymentWebViewHolder {
 private struct PaymentWebView: UIViewRepresentable {
     let urlString: String
     let holder: PaymentWebViewHolder
+    @Binding var progressed: Bool
     let onProgressed: () -> Void
     let onReturnToCabinet: () -> Void
     @Binding var loading: Bool
@@ -109,6 +134,8 @@ private struct PaymentWebView: UIViewRepresentable {
         guard context.coordinator.loadedURL != urlString,
               let url = URL(string: urlString)
         else { return }
+        // Новый адрес шлюза — прежний прогресс оплаты к нему не относится.
+        progressed = false
         context.coordinator.loadedURL = urlString
         view.load(URLRequest(url: url))
     }
@@ -142,14 +169,20 @@ private struct PaymentWebView: UIViewRepresentable {
             _ navigationType: WKNavigationType
         ) -> WKNavigationActionPolicy {
             guard let target else { return .cancel }
-            // Программные переходы (.other — редиректы шлюза) признаком оплаты
-            // не считаем: пользователь должен был что-то нажать сам.
-            if mainFrame, navigationType != .other {
+            let startHost = URL(string: parent.urlString)?.host?.lowercased()
+            let targetHost = target.host?.lowercased()
+            // Первый уход главного фрейма на другой хост считаем прогрессом
+            // даже для редиректа (.other): иначе 3-D Secure не отмечался бы.
+            if paymentNavigationMarksProgress(
+                mainFrame: mainFrame,
+                targetHost: targetHost,
+                startHost: startHost,
+                navigationTypeIsOther: navigationType == .other
+            ) {
                 parent.onProgressed()
             }
-            if target.host?.lowercased() == paymentCabinetHost {
-                // Возврат шлюза на кабинет (даже в подрамнике): платёжная
-                // сессия завершена, окно больше не нужно.
+            if paymentReturnClosesWindow(mainFrame: mainFrame, host: targetHost) {
+                // Возврат шлюза на кабинет только в главном фрейме закрывает окно.
                 parent.onReturnToCabinet()
                 return .cancel
             }
