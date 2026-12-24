@@ -63,7 +63,12 @@ struct HomeView: View {
                         } else {
                             messages
                             if model.tab == .balance, model.state.savedProfiles.count < 2 { identity }
-                            Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
+                            // На «Балансе» заголовок остаётся в контенте: в шапке там
+                            // «+», список договоров и «Выйти». На остальных вкладках
+                            // название уже стоит в синей шапке — дубль не нужен.
+                            if model.tab == .balance {
+                                Text(model.tab.title).font(.title2).frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             tabContent
                                 .id(model.tab)
                                 .transition(.opacity.combined(with: .move(edge: .trailing)))
@@ -265,6 +270,14 @@ struct HomeView: View {
                     }
                     Spacer()
                 } else {
+                    // Платежи, услуги, новости, PIN и помощь: название вкладки
+                    // слева белым, без «Назад». Длинное «Тарифы и услуги»
+                    // сжимается и не выталкивает «Выйти» за край.
+                    Text(model.tab.title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                     Spacer()
                 }
                 logoutButton
