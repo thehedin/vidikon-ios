@@ -244,7 +244,12 @@ struct VidikonRoot: View {
                         try? await Task.sleep(nanoseconds: 200_000_000)
                         continue
                     }
-                    _ = model.switchProfileForNotification(id: profileId)
+                    // Отказ (занято, пауза, sessionBusy) лимит из трёх попыток не тратит.
+                    let started = model.switchProfileForNotification(id: profileId)
+                    if !started, model.state.sessionBusy || model.state.profileBusy {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        continue
+                    }
                     try? await Task.sleep(nanoseconds: 200_000_000)
                 }
             }

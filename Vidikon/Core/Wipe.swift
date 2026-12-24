@@ -45,6 +45,7 @@ enum WipeOutcome: Equatable {
 struct WipeActions {
     var cancelBackground: () -> Void
     var markPending: () -> Bool
+    var restoreAfterMarkFailed: () -> Void
     var clearLegacy: () -> Bool
     var clearProfiles: () -> Bool
     var clearNotifications: () -> Bool
@@ -55,8 +56,13 @@ struct WipeActions {
 }
 
 func performWipe(_ actions: WipeActions) -> WipeOutcome {
+    // Маркер ставим до отмены фона: иначе неудачный старт wipe снимет
+    // расписание, а данные останутся на месте.
+    guard actions.markPending() else {
+        actions.restoreAfterMarkFailed()
+        return .markFailed
+    }
     actions.cancelBackground()
-    guard actions.markPending() else { return .markFailed }
     return finishWipe(actions)
 }
 
@@ -106,6 +112,10 @@ final class WipeService {
                 // иначе migrateLegacy успеет записать пару после wipe.
                 ProfileMutationEpoch.bumpUnderProfilesLock()
                 return mark ? WipeState.markPending() : true
+            },
+            restoreAfterMarkFailed: {
+                _ = WipeState.clear()
+                self.engine.scheduleIfNeeded()
             },
             clearLegacy: { self.legacy.clear() },
             clearProfiles: { self.profiles.clear() },

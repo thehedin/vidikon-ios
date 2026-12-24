@@ -33,7 +33,10 @@ final class Wave5D7FixesTests: XCTestCase {
         memory.put(v1, account: ProfileStore.stateAccount)
         XCTAssertEqual(store.load()?.damaged, false)
         XCTAssertEqual(memory.raw(ProfileStore.backupAccount), previous)
+        XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), 1)
+        XCTAssertTrue(store.setActive(id: "id-1"))
         XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), ProfileCodec.version)
+        XCTAssertEqual(ProfileCodec.inspect(memory.raw(ProfileStore.backupAccount)).state.profiles.map(\.login), ["legacy"])
     }
 
     func testSameClientDifferentGenerationDoesNotLoginTwice() async {
