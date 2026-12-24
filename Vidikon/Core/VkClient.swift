@@ -36,7 +36,9 @@ final class VkClient {
         }
         let html = decodeBody(response.data, response: response.http)
         let posts = parseWallPosts(html, limit: limit)
-        if posts.isEmpty && !vkWallCachePresent(html) {
+        // Наличие apiPrefetchCache ещё не значит, что в нём есть wall.get:
+        // пустая лента без стены — сбой выдачи, а не «новостей нет».
+        if posts.isEmpty && !vkWallGetPresent(html) {
             throw CabinetFailure(message: "Не удалось прочитать ленту новостей")
         }
         return await resolveLinks(posts)
@@ -426,6 +428,22 @@ private func stripLeadingZeroes(_ token: String) -> String {
 
 func vkWallCachePresent(_ html: String) -> Bool {
     extractJSONObject(html, marker: "\"apiPrefetchCache\"") != nil
+}
+
+/// В кэше есть именно wall.get с массивом items, а не любой apiPrefetchCache.
+func vkWallGetPresent(_ html: String) -> Bool {
+    guard let json = extractJSONObject(html, marker: "\"apiPrefetchCache\"") else { return false }
+    let normalized = normalizeLenientJSONNumbers(json)
+    guard let data = normalized.data(using: .utf8),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let cache = root["apiPrefetchCache"] as? [Any]
+    else { return false }
+    return cache.contains { element in
+        guard let object = element as? [String: Any] else { return false }
+        guard (object["method"] as? String) == "wall.get" else { return false }
+        guard let response = object["response"] as? [String: Any] else { return false }
+        return response["items"] is [Any]
+    }
 }
 
 func extractJSONObject(_ html: String, marker: String) -> String? {
