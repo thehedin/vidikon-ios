@@ -40,12 +40,16 @@ final class PinStore {
     private let storage: PinBlobStorage
     /// Монотонные часы паузы: перевод стенных часов вперёд её не снимает.
     private let uptime: () -> TimeInterval
+    /// Стенные часы переживают ребут: по ним видно, что пауза уже истекла,
+    /// даже если до перезагрузки remaining никто не читал.
+    private let wallNow: () -> TimeInterval
     /// Если запись счётчика не удалась, лимит держим в памяти процесса:
     /// PinStore создаётся заново на каждую проверку, иначе следующий
     /// экземпляр прочитал бы старую запись и снял паузу.
     private static var unsavedFailures: Int?
     private static var unsavedLockoutRemaining: TimeInterval = 0
     private static var unsavedLockoutStarted: TimeInterval = 0
+    private static var unsavedLockoutStartedWall: TimeInterval = 0
 
     /// Старые ключи UserDefaults: переносим в Keychain один раз и больше не читаем.
     private static let attemptsKey = "vidikon.pin.failedAttempts"
@@ -53,10 +57,12 @@ final class PinStore {
 
     init(
         storage: PinBlobStorage = KeychainPinBlobStorage(),
-        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        wallNow: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }
     ) {
         self.storage = storage
         self.uptime = uptime
+        self.wallNow = wallNow
     }
 
     func settings() -> SecuritySettings {
@@ -142,8 +148,16 @@ final class PinStore {
             record.failedAttempts = 0
             record.lockoutRemaining = 0
             record.lockoutStartedUptime = 0
+            record.lockoutStartedWall = 0
             if saveRecordLocked(record) {
                 clearUnsavedLockout()
+            } else {
+                // PIN верный, запись не удалась: лимит в памяти снимаем,
+                // иначе следующий verify снова увидит паузу.
+                Self.unsavedFailures = 0
+                Self.unsavedLockoutRemaining = 0
+                Self.unsavedLockoutStarted = 0
+                Self.unsavedLockoutStartedWall = 0
             }
             clearLegacyAttemptDefaults()
         } else {
@@ -152,6 +166,7 @@ final class PinStore {
             let delay = Self.lockoutDelay(failures: failures)
             record.lockoutRemaining = delay
             record.lockoutStartedUptime = delay > 0 ? uptime() : 0
+            record.lockoutStartedWall = delay > 0 ? wallNow() : 0
             if saveRecordLocked(record) {
                 clearUnsavedLockout()
             } else {
@@ -159,6 +174,7 @@ final class PinStore {
                 Self.unsavedFailures = failures
                 Self.unsavedLockoutRemaining = delay
                 Self.unsavedLockoutStarted = record.lockoutStartedUptime ?? 0
+                Self.unsavedLockoutStartedWall = record.lockoutStartedWall ?? 0
             }
             clearLegacyAttemptDefaults()
         }
@@ -238,9 +254,17 @@ final class PinStore {
         if wallLeft > 0 {
             record.lockoutRemaining = wallLeft
             record.lockoutStartedUptime = uptime()
+            record.lockoutStartedWall = wallNow()
         }
-        _ = saveRecordLocked(record)
-        clearLegacyAttemptDefaults()
+        // Неудачная миграционная запись не должна стирать уже набранный лимит.
+        if saveRecordLocked(record) {
+            clearLegacyAttemptDefaults()
+        } else if (record.lockoutRemaining ?? 0) > 0 || (record.failedAttempts ?? 0) > 0 {
+            Self.unsavedFailures = record.failedAttempts
+            Self.unsavedLockoutRemaining = record.lockoutRemaining ?? 0
+            Self.unsavedLockoutStarted = record.lockoutStartedUptime ?? 0
+            Self.unsavedLockoutStartedWall = record.lockoutStartedWall ?? 0
+        }
     }
 
     private func lockoutRemainingLocked(_ record: inout PinRecord) -> TimeInterval {
@@ -251,29 +275,62 @@ final class PinStore {
         // Перезагрузка сбрасывает uptime: не даём обойти паузу ребутом
         // и переякориваем отсчёт, иначе 30 с могли бы длиться до прежнего uptime.
         if now < started {
+            // Ребут сбрасывает uptime. Стенные часы переживают перезагрузку:
+            // если реальное время паузы уже вышло, не воскрешаем исходный remaining.
+            let wallStarted = record.lockoutStartedWall ?? 0
+            if wallStarted > 0 {
+                let wallElapsed = wallNow() - wallStarted
+                if wallElapsed >= remaining {
+                    record.lockoutRemaining = 0
+                    record.lockoutStartedUptime = 0
+                    record.lockoutStartedWall = 0
+                    _ = saveRecordLocked(record)
+                    return 0
+                }
+            }
+            // Пауза ещё жива: ребут не должен дать её обойти.
+            let left = wallStarted > 0 ? max(0, remaining - max(0, wallNow() - wallStarted)) : remaining
             record.lockoutStartedUptime = now
-            record.lockoutRemaining = remaining
+            record.lockoutRemaining = left
+            record.lockoutStartedWall = wallNow() - (remaining - left)
             if saveRecordLocked(record) {
                 if Self.unsavedFailures != nil {
                     Self.unsavedLockoutStarted = now
-                    Self.unsavedLockoutRemaining = remaining
+                    Self.unsavedLockoutRemaining = left
+                    Self.unsavedLockoutStartedWall = record.lockoutStartedWall ?? 0
                 }
             } else {
                 Self.unsavedFailures = record.failedAttempts
-                Self.unsavedLockoutRemaining = remaining
+                Self.unsavedLockoutRemaining = left
                 Self.unsavedLockoutStarted = now
+                Self.unsavedLockoutStartedWall = record.lockoutStartedWall ?? 0
             }
-            return remaining
+            return left
         }
-        return max(0, remaining - (now - started))
+        let left = max(0, remaining - (now - started))
+        if left == 0, remaining > 0 {
+            record.lockoutRemaining = 0
+            record.lockoutStartedUptime = 0
+            record.lockoutStartedWall = 0
+            _ = saveRecordLocked(record)
+        }
+        return left
     }
 
     private func applyUnsavedLockout(_ record: inout PinRecord) {
         guard let unsavedFailures = Self.unsavedFailures else { return }
+        if unsavedFailures == 0 {
+            record.failedAttempts = 0
+            record.lockoutRemaining = 0
+            record.lockoutStartedUptime = 0
+            record.lockoutStartedWall = 0
+            return
+        }
         record.failedAttempts = max(record.failedAttempts ?? 0, unsavedFailures)
         record.lockoutRemaining = max(record.lockoutRemaining ?? 0, Self.unsavedLockoutRemaining)
         if Self.unsavedLockoutRemaining > 0 {
             record.lockoutStartedUptime = Self.unsavedLockoutStarted
+            record.lockoutStartedWall = Self.unsavedLockoutStartedWall
         }
     }
 
@@ -281,6 +338,7 @@ final class PinStore {
         Self.unsavedFailures = nil
         Self.unsavedLockoutRemaining = 0
         Self.unsavedLockoutStarted = 0
+        Self.unsavedLockoutStartedWall = 0
     }
 
     private func clearLegacyAttemptDefaults() {
@@ -338,7 +396,8 @@ final class PinStore {
             biometric: biometric,
             failedAttempts: 0,
             lockoutRemaining: 0,
-            lockoutStartedUptime: 0
+            lockoutStartedUptime: 0,
+            lockoutStartedWall: 0
         )
         guard let data = try? JSONEncoder().encode(record) else { return false }
         let saved = storage.write(data: data)
@@ -383,6 +442,7 @@ struct PinRecord: Codable, Equatable {
     var failedAttempts: Int?
     var lockoutRemaining: TimeInterval?
     var lockoutStartedUptime: TimeInterval?
+    var lockoutStartedWall: TimeInterval?
 }
 
 func constantTimeEqual(_ left: [UInt8], _ right: [UInt8]) -> Bool {

@@ -223,6 +223,12 @@ final class Wave3ProfileStoreTests: XCTestCase {
         default:
             XCTFail("нужен здоровый профиль для backup")
         }
+        switch store.add(login: "second", password: "secret") {
+        case .added:
+            break
+        default:
+            XCTFail("нужен второй профиль, чтобы backup стал предыдущим blob")
+        }
         _ = store.load()
         let backup = memory.raw(ProfileStore.backupAccount)
         XCTAssertNotNil(backup)

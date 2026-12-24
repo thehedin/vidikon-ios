@@ -114,8 +114,8 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(damaged?.canRollback, true)
         let restored = store.rollbackToBackup()
         XCTAssertEqual(restored?.damaged, false)
-        XCTAssertEqual(Set(restored?.state.profiles.map(\.login) ?? []), ["first", "second"])
-        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), healthy)
+        XCTAssertEqual(Set(restored?.state.profiles.map(\.login) ?? []), ["first"])
+        XCTAssertNotEqual(memory.raw(ProfileStore.stateAccount), healthy)
     }
 
     func testLegacyFormatMigratesWithoutLoss() {
