@@ -29,6 +29,7 @@ enum VidikonPalette {
 struct VidikonRoot: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var scenePhase
     // Приветствие живёт в модели (greetingActive): флаг ставится синхронно
     // с токеном, поэтому ни кабинет, ни стартовый экран не мелькают.
 
@@ -59,16 +60,48 @@ struct VidikonRoot: View {
         )
     }
 
-    /// Замок или экран повреждённой защиты закрывают кабинет: нижний слой
-    /// нельзя оставлять в VoiceOver и в hit testing.
-    private var pinCoverVisible: Bool {
-        model.security.corrupted || lock.isLocked
+    /// Замок, повреждённая защита, окна оплаты и неактивная сцена закрывают
+    /// кабинет: нижний слой нельзя оставлять в VoiceOver и в hit testing.
+    private var paymentGatewayOpen: Bool {
+        model.state.paymentGatewayUrl != nil
+    }
+
+    private var paymentResultVisible: Bool {
+        model.state.paymentResult != nil
+    }
+
+    private var baseUIAccessibilityHidden: Bool {
+        baseUIHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            paymentGatewayOpen: paymentGatewayOpen,
+            paymentResultVisible: paymentResultVisible,
+            sceneActive: scenePhase == .active
+        )
+    }
+
+    private var paymentGatewayAccessibilityHidden: Bool {
+        paymentOverlayHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            sceneActive: scenePhase == .active,
+            coveredByLaterOverlay: paymentResultVisible
+        )
+    }
+
+    private var paymentResultAccessibilityHidden: Bool {
+        paymentOverlayHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            sceneActive: scenePhase == .active,
+            coveredByLaterOverlay: false
+        )
     }
 
     var body: some View {
         ZStack {
-            // Кабинет, оплата и стартовые экраны — под замком. Сам LockScreen
-            // и CorruptedProtectionView остаются доступными.
+            // Кабинет и стартовые экраны — под замком и окнами оплаты.
+            // LockScreen, шлюз и итог оплаты остаются доступными, пока они сверху.
             ZStack {
                 VidikonPalette.canvas.ignoresSafeArea()
                 if !model.state.profilesLoaded {
@@ -107,32 +140,40 @@ struct VidikonRoot: View {
                 } else {
                     HomeView()
                 }
-                // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
-                // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
-                // возвращает на вкладку «Баланс» и показывает итог — но только
-                // если пользователь дошёл дальше страницы ввода карты.
-                if let gatewayUrl = model.state.paymentGatewayUrl {
-                    PaymentGatewayScreen(
-                        url: gatewayUrl,
-                        onClose: { progressed in
-                            model.paymentWindowClosed(progressed: progressed)
-                            model.applyNotificationTab(.balance)
-                        }
-                    )
-                }
-                // Итог оплаты: крупный статус и свежий баланс при зачислении.
-                if let result = model.state.paymentResult {
-                    PaymentResultScreen(result: result) {
-                        model.dismissPaymentResult()
-                    }
-                }
             }
-            .accessibilityHidden(pinCoverVisible)
-            .allowsHitTesting(!pinCoverVisible)
+            .accessibilityHidden(baseUIAccessibilityHidden)
+            .allowsHitTesting(!baseUIAccessibilityHidden)
+            // Нативное окно оплаты — поверх кабинета: шлюз внутри приложения,
+            // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
+            // возвращает на вкладку «Баланс» и показывает итог — но только
+            // если пользователь дошёл дальше страницы ввода карты.
+            if let gatewayUrl = model.state.paymentGatewayUrl {
+                PaymentGatewayScreen(
+                    url: gatewayUrl,
+                    onClose: { progressed in
+                        model.paymentWindowClosed(progressed: progressed)
+                        model.applyNotificationTab(.balance)
+                    }
+                )
+                .accessibilityHidden(paymentGatewayAccessibilityHidden)
+                .allowsHitTesting(!paymentGatewayAccessibilityHidden)
+                .accessibilityViewIsModal(true)
+            }
+            // Итог оплаты: крупный статус и свежий баланс при зачислении.
+            if let result = model.state.paymentResult {
+                PaymentResultScreen(result: result) {
+                    model.dismissPaymentResult()
+                }
+                .accessibilityHidden(paymentResultAccessibilityHidden)
+                .allowsHitTesting(!paymentResultAccessibilityHidden)
+                .accessibilityViewIsModal(true)
+            }
             if model.security.corrupted {
                 CorruptedProtectionView()
+                    .accessibilityViewIsModal(true)
             } else if lock.isLocked {
                 LockScreen()
+                    .accessibilityViewIsModal(true)
             }
         }
         .foregroundStyle(VidikonPalette.ink)

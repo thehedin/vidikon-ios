@@ -313,6 +313,37 @@ func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool)
     !sceneActive && (pinEnabled || corrupted)
 }
 
+/// Нижний слой прячем от VoiceOver, пока сверху замок, оплата или неактивная сцена.
+func baseUIHiddenFromAccessibility(
+    locked: Bool,
+    corrupted: Bool,
+    paymentGatewayOpen: Bool,
+    paymentResultVisible: Bool,
+    sceneActive: Bool
+) -> Bool {
+    locked
+        || corrupted
+        || paymentGatewayOpen
+        || paymentResultVisible
+        || !sceneActive
+}
+
+/// Шлюз и итог оплаты остаются в дереве доступности, пока их не закрыл замок,
+/// повреждённая защита, более поздний оверлей или уход сцены с переднего плана.
+func paymentOverlayHiddenFromAccessibility(
+    locked: Bool,
+    corrupted: Bool,
+    sceneActive: Bool,
+    coveredByLaterOverlay: Bool
+) -> Bool {
+    locked || corrupted || !sceneActive || coveredByLaterOverlay
+}
+
+/// Пока приложение неактивно, кабинет и замок под занавесом не читаются VoiceOver.
+func rootHiddenFromAccessibility(sceneActive: Bool) -> Bool {
+    !sceneActive
+}
+
 /// Итог оплаты публикуем только для той же заявки и той же эпохи сессии.
 func paymentResultStillApplies(
     capturedStartedAt: Int64,
