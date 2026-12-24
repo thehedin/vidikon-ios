@@ -131,8 +131,12 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertEqual(loaded?.state.profiles.first?.password, "secret")
         XCTAssertEqual(loaded?.state.profiles.first?.contract, "42")
         XCTAssertEqual(loaded?.state.activeId, "id-1")
+        // Чтение не переписывает v1 и не кладёт backup.
+        XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), 1)
+        XCTAssertNil(memory.raw(ProfileStore.backupAccount))
+        XCTAssertTrue(store.setActive(id: "id-1"))
         XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), ProfileCodec.version)
-        XCTAssertNotNil(memory.raw(ProfileStore.backupAccount))
+        XCTAssertEqual(ProfileCodec.inspect(memory.raw(ProfileStore.backupAccount)).state.profiles.map(\.login), ["legacy"])
         let again = store.load()
         XCTAssertEqual(again?.state.profiles.map(\.login), ["legacy"])
         XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), ProfileCodec.version)
