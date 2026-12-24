@@ -119,11 +119,9 @@ final class CabinetClient {
             return .passwordChangeRequired(pendingToken: token, form: pending.0)
         }
         do {
-            let dashboard = try await loadDashboard()
+            let dashboard = try await loadDashboard(stamp: stamp)
             try abortIfSessionCleared(stamp)
-            stateLock.withLock {
-                            cachedDashboard = dashboard
-            }
+            try writeCachedDashboard(dashboard, stamp: stamp)
             return .success(
                 token: UUID().uuidString,
                 balance: dashboard.balance,
@@ -206,21 +204,26 @@ final class CabinetClient {
                 newPassword: newPassword,
                 currentPassword: currentPassword
             )
-            restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
+            try abortIfSessionClearedUnlessOwnRelogin(stamp)
+            try await restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
             return result
         }
         let stillOnForm = Soup.parse(response.html)?
             .getElementsByAttributeValueOrEmpty("name", "newpass")
             .isEmpty == false
         if stillOnForm {
-            if let refreshed = parsePasswordForm(
+            // Старый CSRF после отказа уже недействителен: без свежего токена
+            // pending не восстанавливаем.
+            if let freshCsrf = csrfFrom(response.html),
+               let refreshed = parsePasswordForm(
                 response.html,
                 login: pending.login,
-                fallbackCsrf: csrfFrom(response.html) ?? pending.csrf
-            )?.1 {
-                // Обновлённый CSRF пишем только в ту же сессию: clearSession
-                // уже снял pending, и запись после него вернула бы старый токен.
+                fallbackCsrf: freshCsrf
+               )?.1 {
+                try abortIfSessionCleared(stamp)
                 _ = rememberPending(token: pendingToken, pending: refreshed, stamp: stamp)
+            } else {
+                clearPending(token: pendingToken)
             }
             return .failure(
                 message: messageFrom(response.html) ?? errorText(response.html) ?? "Не удалось сменить пароль"
@@ -231,7 +234,8 @@ final class CabinetClient {
             newPassword: newPassword,
             currentPassword: currentPassword
         )
-        restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
+        try abortIfSessionClearedUnlessOwnRelogin(stamp)
+        try await restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
         return result
     }
 
@@ -250,7 +254,8 @@ final class CabinetClient {
 
     func continueWithCurrentPassword() async throws -> LoginResult {
         // Кэш мог хранить кабинет до требования смены пароля: проверяем заново.
-        stateLock.withLock { cachedDashboard = nil }
+        let stamp = stateLock.withLock { sessionStamp }
+        try writeCachedDashboard(nil, stamp: stamp)
         do {
             let board = try await dashboard()
             return .success(token: UUID().uuidString, balance: board.balance, accounts: board.accounts)
@@ -296,6 +301,7 @@ final class CabinetClient {
         if newPassword.count < 6 {
             return .failure(message: "Пароль не должен быть меньше 6 символов")
         }
+        let stamp = stateLock.withLock { sessionStamp }
         let response = try await submit(
             form.action,
             fields: [
@@ -308,48 +314,55 @@ final class CabinetClient {
             ],
             referer: CabinetEndpoint.baseURL + "/api.php?r=password/index"
         )
+        try abortIfSessionCleared(stamp)
         if looksLikeLogin(response) {
-            return try await loginAfterPasswordChange(
+            let result = try await loginAfterPasswordChange(
                 loginName: loginName,
                 newPassword: newPassword,
                 currentPassword: currentPassword
-            ).asPasswordChange()
+            )
+            try abortIfSessionClearedUnlessOwnRelogin(stamp)
+            return result.asPasswordChange()
         }
         let stillOnForm = Soup.parse(response.html)?
             .getElementsByAttributeValueOrEmpty("name", "newpass")
             .isEmpty == false
         if stillOnForm {
             let detail = messageFrom(response.html) ?? errorText(response.html)
-            let refreshed = parsePasswordForm(
-                response.html,
-                login: loginName,
-                fallbackCsrf: csrfFrom(response.html) ?? form.csrf
-            )?.0
+            // Свежий CSRF берём только из ответа: старый токен формы уже мог истечь.
+            let refreshed = csrfFrom(response.html).flatMap { fresh in
+                parsePasswordForm(
+                    response.html,
+                    login: loginName,
+                    fallbackCsrf: fresh
+                )?.0
+            }
             return .failure(message: detail ?? "Не удалось сменить пароль", form: refreshed)
         }
-        stateLock.withLock {
-                    cachedDashboard = nil
-        }
-        return try await loginAfterPasswordChange(
+        try writeCachedDashboard(nil, stamp: stamp)
+        let result = try await loginAfterPasswordChange(
             loginName: loginName,
             newPassword: newPassword,
             currentPassword: currentPassword
-        ).asPasswordChange()
+        )
+        try abortIfSessionClearedUnlessOwnRelogin(stamp)
+        return result.asPasswordChange()
     }
 
     func dashboard() async throws -> Dashboard {
+        let stamp = stateLock.withLock { sessionStamp }
         let cached = stateLock.withLock { cachedDashboard }
         if let cached { return cached }
-        let loaded = try await loadDashboard()
-        stateLock.withLock {
-                    cachedDashboard = loaded
-        }
+        let loaded = try await loadDashboard(stamp: stamp)
+        try abortIfSessionCleared(stamp)
+        try writeCachedDashboard(loaded, stamp: stamp)
         return loaded
     }
 
     func payments(from: String? = nil, to: String? = nil) async throws -> PaymentsResponse {
         // История запрашивается и после зачисления: кэш кабинета устарел.
-        stateLock.withLock { cachedDashboard = nil }
+        let stamp = stateLock.withLock { sessionStamp }
+        try writeCachedDashboard(nil, stamp: stamp)
         let history = try await fetch(historyURL("/api.php?r=payment/history", from: from, to: to))
         if looksLikeLogin(history) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(history)
@@ -373,7 +386,8 @@ final class CabinetClient {
      */
     func paymentHistory() async throws -> [Payment] {
         // История запрашивается и после зачисления: кэш кабинета устарел.
-        stateLock.withLock { cachedDashboard = nil }
+        let stamp = stateLock.withLock { sessionStamp }
+        try writeCachedDashboard(nil, stamp: stamp)
         let history = try await fetch("/api.php?r=payment/history")
         if looksLikeLogin(history) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(history)
@@ -443,18 +457,16 @@ final class CabinetClient {
         if let finalURL = URL(string: page.url),
            finalURL.scheme?.lowercased() == "https",
            finalURL.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
-            stateLock.withLock {
-                            cachedDashboard = nil
-            }
+            let stamp = stateLock.withLock { sessionStamp }
+            try writeCachedDashboard(nil, stamp: stamp)
             return page.url
         }
         // Шлюз иногда отвечает 200 и уводит meta-refresh, без Location.
         if let refreshed = paymentGatewayRefreshURL(page.html, base: URL(string: page.url) ?? cabinetURL("/")!),
            refreshed.scheme?.lowercased() == "https",
            refreshed.host?.caseInsensitiveCompare(CabinetEndpoint.host) != .orderedSame {
-            stateLock.withLock {
-                            cachedDashboard = nil
-            }
+            let stamp = stateLock.withLock { sessionStamp }
+            try writeCachedDashboard(nil, stamp: stamp)
             return refreshed.absoluteString
         }
         if let rejection = paymentRejection(page.html) {
@@ -485,9 +497,8 @@ final class CabinetClient {
         if looksLikeLogin(page) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(page)
         if promisedPaymentSucceeded(page.html, url: page.url) {
-            stateLock.withLock {
-                            cachedDashboard = nil
-            }
+            let stamp = stateLock.withLock { sessionStamp }
+            try writeCachedDashboard(nil, stamp: stamp)
             return promisedPaymentSuccessMessage
         }
         throw CabinetFailure(message: errorText(page.html) ?? "Не удалось провести обещанный платеж")
@@ -557,7 +568,8 @@ final class CabinetClient {
             throw CabinetFailure(message: errorText(response.html) ?? "Не удалось запланировать смену тарифа")
         }
         // Тариф сменится — закэшированный баланс/услуги уже неактуальны.
-        stateLock.withLock { cachedDashboard = nil }
+        let stamp = stateLock.withLock { sessionStamp }
+        try writeCachedDashboard(nil, stamp: stamp)
         return "Смена тарифного плана запланирована"
     }
 
@@ -700,9 +712,8 @@ final class CabinetClient {
             return .failure(message: error)
         }
         if let success = voluntaryBlockSuccessMessage(page.html) {
-            stateLock.withLock {
-                            cachedDashboard = nil
-            }
+            let stamp = stateLock.withLock { sessionStamp }
+            try writeCachedDashboard(nil, stamp: stamp)
             return .success(message: success)
         }
         return .failure(message: "Кабинет не подтвердил блокировку. Проверьте список запланированных блокировок")
@@ -732,6 +743,32 @@ final class CabinetClient {
         let current = stateLock.withLock { sessionStamp }
         if current != stamp {
             throw CancellationError()
+        }
+    }
+
+    /// Повторный вход после смены пароля сам поднимает штамп через
+    /// clearSessionLocked. Чужой wipe поднимает его ещё раз — тогда отмена.
+    private func abortIfSessionClearedUnlessOwnRelogin(_ stamp: Int) throws {
+        let current = stateLock.withLock { sessionStamp }
+        if current != stamp && current != stamp + 1 {
+            throw CancellationError()
+        }
+    }
+
+    private func writeCachedDashboard(_ dashboard: Dashboard?, stamp: Int) throws {
+        try abortIfSessionCleared(stamp)
+        stateLock.withLock { cachedDashboard = dashboard }
+    }
+
+    private func writeAgreementId(_ agrmid: String?, stamp: Int) throws {
+        try abortIfSessionCleared(stamp)
+        stateLock.withLock { agreementId = agrmid }
+    }
+
+    private func clearPending(token: String) {
+        stateLock.withLock {
+            pendingChanges[token] = nil
+            pendingStamp[token] = nil
         }
     }
 
@@ -785,16 +822,31 @@ final class CabinetClient {
         token: String,
         pending: PendingChange,
         stamp: Int
-    ) {
+    ) async throws {
         if shouldRestorePendingChange(result) {
-            // Восстанавливаем только в ту же сессию: иначе clearSession уже
-            // снял токен, а запись с новым штампом вернула бы его обратно.
-            _ = rememberPending(token: token, pending: pending, stamp: stamp)
+            // Старый CSRF после повторного входа недействителен: форму
+            // перечитываем и без свежего токена pending не воскрешаем.
+            let form = try? await passwordChangeForm()
+            try abortIfSessionClearedUnlessOwnRelogin(stamp)
+            guard let form, !form.csrf.isEmpty else {
+                clearPending(token: token)
+                return
+            }
+            let refreshed = PendingChange(
+                login: pending.login,
+                action: form.action,
+                csrf: form.csrf,
+                r: form.r,
+                submitName: form.submitName,
+                submitValue: form.submitValue
+            )
+            let writeStamp = stateLock.withLock { sessionStamp }
+            _ = rememberPending(token: token, pending: refreshed, stamp: writeStamp)
         } else if case .success = result {
             // Пароль сменён: старый pending с CSRF больше не нужен.
-            stateLock.withLock { pendingChanges[token] = nil }
+            clearPending(token: token)
         } else if case .failure(_, let changed) = result, changed {
-            stateLock.withLock { pendingChanges[token] = nil }
+            clearPending(token: token)
         }
     }
 
@@ -812,38 +864,39 @@ final class CabinetClient {
     }
 
     private func currentAgreementId() async throws -> String {
+        let stamp = stateLock.withLock { sessionStamp }
         let cached = stateLock.withLock { agreementId }
         if let cached { return cached }
         let page = try await fetch("/api.php?r=account/index")
+        try abortIfSessionCleared(stamp)
         if looksLikeLogin(page) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(page)
+        try abortIfSessionCleared(stamp)
         let agrmid = parseAccountMeta(page.html).agrmid
-        stateLock.withLock {
-                    agreementId = agrmid
-        }
+        try writeAgreementId(agrmid, stamp: stamp)
         guard let agrmid else {
             throw CabinetFailure(message: "Не удалось определить номер договора")
         }
         return agrmid
     }
 
-    private func loadDashboard() async throws -> Dashboard {
+    private func loadDashboard(stamp: Int) async throws -> Dashboard {
         let page = try await fetch("/api.php?r=account/index")
+        try abortIfSessionCleared(stamp)
         if looksLikeLogin(page) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(page)
-        let dashboard = try await buildDashboard(page.html)
+        try abortIfSessionCleared(stamp)
+        let dashboard = try await buildDashboard(page.html, stamp: stamp)
         if dashboard.balance.balance == nil && dashboard.accounts.isEmpty {
             throw CabinetFailure(message: "Кабинет вернул неожиданную страницу")
         }
         return dashboard
     }
 
-    private func buildDashboard(_ indexHTML: String) async throws -> Dashboard {
+    private func buildDashboard(_ indexHTML: String, stamp: Int) async throws -> Dashboard {
         let meta = parseAccountMeta(indexHTML)
         if let agrmid = meta.agrmid {
-            stateLock.withLock {
-                            agreementId = agrmid
-            }
+            try writeAgreementId(agrmid, stamp: stamp)
         }
         let accounts: [ServiceAccount]
         if let url = meta.url, let crf = meta.crf, let agrmid = meta.agrmid {
@@ -862,7 +915,7 @@ final class CabinetClient {
         } else {
             accounts = []
         }
-        return Dashboard(balance: parseBalance(indexHTML), accounts: accounts)
+        return Dashboard(balance: parseBalance(indexHTML) ?? BalanceResponse(), accounts: accounts)
     }
 
     private func fetch(_ path: String, referer: String? = nil, ajax: Bool = false) async throws -> CabinetPage {
@@ -909,6 +962,9 @@ final class CabinetClient {
         if !isCabinetURL(current) {
             throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
         }
+        // Штамп снимаем на входе: clearSession во время запроса не должен
+        // принять Set-Cookie и кэш уже закрытой сессии.
+        let stamp = stateLock.withLock { sessionStamp }
         // Поколение jar фиксируем до сети: clearSession во время запроса
         // не должен принять Set-Cookie уже закрытой сессии.
         let cookieGeneration = cookies.currentGeneration()
@@ -935,6 +991,7 @@ final class CabinetClient {
                 maxBytes: CabinetEndpoint.maxBytes
             )
             let parsed = cookiesFrom(response: response.http, url: current)
+            try abortIfSessionCleared(stamp)
             cookies.store(parsed, for: current.host ?? "", generation: cookieGeneration)
             let code = response.http.statusCode
             if (300..<400).contains(code) {
@@ -1076,6 +1133,34 @@ final class CabinetClient {
 
     func storeCookieForTest(_ cookie: StoredCookie, generation: Int) {
         cookies.store([cookie], for: cookie.normalizedDomain, generation: generation)
+    }
+
+    func rememberDashboardForTest(_ dashboard: Dashboard, stamp: Int) -> Bool {
+        (try? writeCachedDashboard(dashboard, stamp: stamp)) != nil
+    }
+
+    func cachedDashboardForTest() -> Dashboard? {
+        stateLock.withLock { cachedDashboard }
+    }
+
+    func rememberAgreementIdForTest(_ agrmid: String, stamp: Int) -> Bool {
+        (try? writeAgreementId(agrmid, stamp: stamp)) != nil
+    }
+
+    func agreementIdForTest() -> String? {
+        stateLock.withLock { agreementId }
+    }
+
+    func pendingStampForTest(_ token: String) -> Int? {
+        stateLock.withLock { pendingStamp[token] }
+    }
+
+    func rememberPendingForTest(token: String, pending: PendingChange, stamp: Int) -> Bool {
+        rememberPending(token: token, pending: pending, stamp: stamp)
+    }
+
+    func clearPendingForTest(_ token: String) {
+        clearPending(token: token)
     }
 }
 

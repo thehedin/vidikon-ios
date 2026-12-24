@@ -289,6 +289,24 @@ func wipeClearsConnectTask() -> Bool { true }
 
 func wipeClearsStartupTask() -> Bool { true }
 
+func wipeClearsGreetingFromAutoLogin() -> Bool { true }
+
+func creditCheckMayRun(pendingToken: String?) -> Bool {
+    pendingToken == nil
+}
+
+func profileMutationStillCurrent(captured: Int, current: Int) -> Bool {
+    captured == current
+}
+
+func notificationWaitShouldRestart(
+    ready: Bool,
+    timedOut: Bool,
+    attemptsExhausted: Bool
+) -> Bool {
+    (!ready && timedOut) || attemptsExhausted
+}
+
 /// Deep-link готов только при снятом замке и свободной сессии.
 /// Истечение ожидания само по себе готовностью не считается.
 func notificationDeepLinkIsReady(
@@ -328,11 +346,30 @@ func pendingPaymentMayClearOnAbandonedClose(
     progressed: Bool,
     profileBusy: Bool,
     gatewayProfileId: String?,
-    pendingProfileId: String
+    pendingProfileId: String,
+    gatewayStartedAt: Int64 = 0,
+    pendingStartedAt: Int64 = 0
 ) -> Bool {
     guard !progressed, !profileBusy else { return false }
     guard let gatewayProfileId else { return false }
-    return gatewayProfileId == pendingProfileId
+    guard gatewayProfileId == pendingProfileId else { return false }
+    if gatewayStartedAt != 0, pendingStartedAt != 0, gatewayStartedAt != pendingStartedAt {
+        return false
+    }
+    return true
+}
+
+/// Закрытие окна относится к той же заявке: тот же абонент и то же startedAt.
+func paymentWindowCloseMatchesRequest(
+    gatewayProfileId: String?,
+    currentProfileId: String?,
+    gatewayStartedAt: Int64,
+    currentStartedAt: Int64
+) -> Bool {
+    guard let gatewayProfileId, let currentProfileId else { return false }
+    guard gatewayProfileId == currentProfileId else { return false }
+    if gatewayStartedAt == 0 { return currentStartedAt == 0 }
+    return gatewayStartedAt == currentStartedAt
 }
 
 func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
@@ -548,6 +585,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Абонент, для которого открыт шлюз: закрытие окна не должно гасить
     /// живую заявку другого профиля.
     private var paymentGatewayProfileId: String?
+    /// startedAt заявки, для которой открыт шлюз: запоздалое закрытие
+    /// не должно гасить уже новую оплату.
+    private var paymentGatewayStartedAt: Int64 = 0
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
     /// Холодный старт: wipe отменяет задачу, иначе migrateLegacy успеет записать пару.
@@ -926,7 +966,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.profile = data.2
                 updateSnapshot(dashboard: data.0, profile: data.2)
                 if shouldCheckPendingCreditAfterCabinetLoad(hasToken: state.token != nil) {
-                    checkPendingCredit()
+                    if resultDismissed {
+                        quietCreditCheck()
+                    } else {
+                        checkPendingCredit()
+                    }
                 }
             } catch is SessionExpiredError {
                 guard self.generation == generation else { return }
@@ -935,6 +979,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 return
             } catch let required as PasswordChangeRequiredError {
                 guard self.generation == generation else { return }
+                invalidateOps()
                 state.loading = false
                 // Реальный токен из ошибки нужен экрану смены пароля: с
                 // заглушкой «required» он не нашёл бы pendingChanges.
@@ -1048,6 +1093,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
     }
 
     func submitPayment(sum: String, email: String) {
@@ -1069,6 +1115,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.paymentGatewayUrl = url
                 // Запоминаем владельца окна до возможной смены абонента.
                 paymentGatewayProfileId = state.activeProfileId ?? legacyProfileId
+                paymentGatewayStartedAt = VidikonLocks.notifications.withLock {
+                    NotificationStateStore(profileId: paymentGatewayProfileId ?? legacyProfileId)
+                        .pendingPaymentStartedAt
+                }
             } catch is SessionExpiredError {
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -1116,25 +1166,38 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      */
     func paymentWindowClosed(progressed: Bool) {
         let gatewayProfileId = paymentGatewayProfileId
+        let gatewayStartedAt = paymentGatewayStartedAt
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         state.paymentGatewayUrl = nil
         let deferred = deferredProfileSwitch
         deferredProfileSwitch = nil
         // Пока меняется абонент, закрытие шлюза не должно чистить чужую
         // заявку и публиковать итог прошлого кабинета.
         if !state.profileBusy {
+            let pendingProfileId = state.activeProfileId ?? legacyProfileId
+            let pendingStartedAt = VidikonLocks.notifications.withLock {
+                NotificationStateStore(profileId: pendingProfileId).pendingPaymentStartedAt
+            }
+            let sameRequest = paymentWindowCloseMatchesRequest(
+                gatewayProfileId: gatewayProfileId,
+                currentProfileId: pendingProfileId,
+                gatewayStartedAt: gatewayStartedAt,
+                currentStartedAt: pendingStartedAt
+            )
             if progressed {
-                checkPendingCredit()
+                if sameRequest { checkPendingCredit() }
             } else {
                 // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
                 // не показываем «Ожидание зачисления...» при следующем возвращении.
                 // Чужая живая заявка (другой абонент) при этом не гасится.
-                let pendingProfileId = state.activeProfileId ?? legacyProfileId
                 if pendingPaymentMayClearOnAbandonedClose(
                     progressed: progressed,
                     profileBusy: state.profileBusy,
                     gatewayProfileId: gatewayProfileId,
-                    pendingProfileId: pendingProfileId
+                    pendingProfileId: pendingProfileId,
+                    gatewayStartedAt: gatewayStartedAt,
+                    pendingStartedAt: pendingStartedAt
                 ) {
                     clearPendingPayment()
                 }
@@ -1167,6 +1230,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             notificationOpenPending: notificationOpenPending,
             paymentGatewayOpen: state.paymentGatewayUrl != nil
         ) else { return }
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
         // Экран результата уже опрашивает зачисление сам.
         if resultPollJob != nil { return }
         if resultDismissed {
@@ -1184,6 +1248,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private func checkPendingCredit() {
         // Без активной сессии проверять нечем: холодный старт сначала логинится.
         guard state.token != nil else { return }
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
+        if resultDismissed {
+            quietCreditCheck()
+            return
+        }
         guard sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: false) else { return }
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
@@ -1360,6 +1429,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      * обновляем баланс и показываем уведомление, экран не открываем заново.
      */
     private func quietCreditCheck() {
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
         let startedAt = store.pendingPaymentStartedAt
@@ -2113,6 +2183,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.profileBusy = true
         state.profileMessage = nil
         Task {
+            let captured = self.generation
+            guard profileMutationStillCurrent(captured: captured, current: self.generation) else { return }
             guard let stored = profiles.load() else {
                 state.profileBusy = false
                 state.profileMessage = "Не удалось прочитать сохранённые профили"
@@ -2142,7 +2214,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 login: clean,
                 password: password
             )
-            await startProfile(temporary, adding: true)
+            let started = await startProfile(temporary, adding: true)
+            guard profileMutationStillCurrent(captured: started, current: self.generation) else { return }
         }
     }
 
@@ -2157,11 +2230,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.profileBusy = true
         state.profileMessage = nil
         Task {
+            let captured = self.generation
             guard let next = profiles.remove(id: id) else {
                 state.profileBusy = false
                 state.profileMessage = "Не удалось удалить профиль"
                 return
             }
+            guard profileMutationStillCurrent(captured: captured, current: self.generation) else { return }
             // Состояние и уведомления абонента чистим под общим с фоновым
             // движком локом: иначе параллельный синк успел бы показать
             // уведомление удалённого абонента или записать его состояние заново.
@@ -2193,7 +2268,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.activeProfileId = nil
             }
             if let active = next.active {
-                await startProfile(active, adding: false)
+                let started = await startProfile(active, adding: false)
+                guard profileMutationStillCurrent(captured: started, current: self.generation) else { return }
             } else {
                 state.activeProfileId = next.activeId
                 state.profileBusy = false
@@ -2230,6 +2306,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         resultPollJob?.cancel()
         resultPollJob = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         client.clearSession()
         client = CabinetClient()
         bindSessionGate()
@@ -2244,6 +2321,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         security = PinStore().settings()
         subScreen = nil
         greetingActive = false
+        if wipeClearsGreetingFromAutoLogin() {
+            greetingFromAutoLogin = false
+        }
         state = CabinetUIState()
         state.profilesLoaded = true
         state.wipePending = outcome != .completed
@@ -2461,6 +2541,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         state.paymentResult = nil
         state.paymentBusy = false
         state.paymentMessage = nil
@@ -2490,11 +2571,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         subScreen = nil
     }
 
-    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
+    @discardableResult
+    private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async -> Int {
         // Окно оплаты ещё открыто: вход другого абонента унёс бы заявку и итог.
         if !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
             state.profileBusy = false
-            return
+            return generation
         }
         let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
         let next = CabinetClient()
@@ -2509,16 +2591,16 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             result = try await next.login(login: target.login, password: target.password)
         } catch is CancellationError {
             if self.generation == generation { state.profileBusy = false }
-            return
+            return self.generation
         } catch {
-            guard self.generation == generation else { return }
+            guard self.generation == generation else { return self.generation }
             state.profileBusy = false
             state.profileMessage = silent
                 ? nil
                 : ((error as? CabinetFailure)?.message ?? "Не удалось подключиться к кабинету")
-            return
+            return self.generation
         }
-        guard self.generation == generation else { return }
+        guard self.generation == generation else { return self.generation }
         switch result {
         case .success:
             // Пока ждали вход, могла стартовать операция со старым client:
@@ -2535,7 +2617,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                             ? "Можно сохранить не больше \(ProfileRules.maxProfiles) профилей"
                             : "Не удалось сохранить профиль"
                     )
-                    return
+                    return self.generation
                 }
                 if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
                     clearSubscriberScopedState()
@@ -2551,7 +2633,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось переключить профиль"
-                    return
+                    return self.generation
                 }
                 guard let saved = profiles.state(),
                       sessionProfileMatchesLogin(saved, login: target.login)
@@ -2559,7 +2641,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось прочитать сохранённые профили"
-                    return
+                    return self.generation
                 }
                 if profileSwitchClearsSubscriberData(loginSucceeded: true, persistSucceeded: true) {
                     clearSubscriberScopedState()
@@ -2609,6 +2691,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.profileBusy = false
             state.profileMessage = silent ? nil : message
         }
+        return self.generation
     }
 
     /// Если смена абонента не подтвердилась, возвращаем прежний activeId в хранилище и UI.
@@ -2676,6 +2759,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         resultPollJob?.cancel()
         resultPollJob = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         client.clearSession()
         client = CabinetClient()
         bindSessionGate()

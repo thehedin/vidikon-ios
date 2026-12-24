@@ -128,14 +128,34 @@ func promisedPaymentRejected(_ html: String) -> Bool {
     }
 }
 
+/// Явный отказ кабинета важнее любой положительной эвристики.
+func cabinetExplicitRefusal(_ html: String) -> Bool {
+    let text = normalizeAlert(Soup.parse(html)?.textValue() ?? html).lowercased()
+    return text.contains("не запланирован")
+        || text.contains("не выполнен")
+        || text.contains("создана не была")
+}
+
+func promisedHistoryConfirmed(_ html: String) -> Bool {
+    guard let doc = Soup.parse(html) else { return false }
+    let text = normalizeAlert(doc.textValue()).lowercased()
+    if text.contains("история обещанных") { return true }
+    if doc.first("table") != nil { return true }
+    return doc.sel(".alert-success, .alert, .page-message").contains { alert in
+        let alertText = normalizeAlert(alert.textValue()).lowercased()
+        return alertText.contains("успешн") || alertText.contains("провед")
+    }
+}
+
 func promisedPaymentSucceeded(_ html: String, url: String) -> Bool {
+    if cabinetExplicitRefusal(html) { return false }
     if promisedPaymentRejected(html) { return false }
     if url.range(of: "payment/promisedhistory", options: .caseInsensitive) != nil {
-        // Переход в историю сам по себе не доказывает успех: форма на
-        // странице или текст ошибки означают, что платёж не прошёл.
+        // Переход в историю сам по себе не доказывает успех: нужен
+        // подтверждающий маркер, а форма или ошибка означают отказ.
         if Soup.parse(html)?.first("#params_2_sum") != nil { return false }
         if errorText(html) != nil { return false }
-        return true
+        return promisedHistoryConfirmed(html)
     }
     guard let doc = Soup.parse(html) else { return false }
     return doc.sel(".alert-success, .alert, .page-message").contains { alert in
@@ -285,6 +305,7 @@ private let voluntaryPatterns = [
 ]
 
 func voluntaryBlockSuccessMessage(_ html: String) -> String? {
+    if cabinetExplicitRefusal(html) { return nil }
     guard let doc = Soup.parse(html) else { return nil }
     let text = doc.textValue().replacingOccurrences(of: "\u{00a0}", with: " ")
     let ns = text as NSString
@@ -321,17 +342,18 @@ func parseVoluntaryBlockPreview(_ html: String) -> VoluntaryBlockPreview? {
     )
 }
 
-func parseBalance(_ html: String) -> BalanceResponse {
-    guard let doc = Soup.parse(html) else { return BalanceResponse() }
+func parseBalance(_ html: String) -> BalanceResponse? {
+    guard let doc = Soup.parse(html) else { return nil }
     guard let node = doc.first(".balance-home")
             ?? doc.first(".content-balance .balance span")
             ?? doc.first(".content-balance .balance")
             ?? doc.first(".balance")
     else {
-        return BalanceResponse()
+        return nil
     }
     let raw = node.textValue().replacingOccurrences(of: "\u{00a0}", with: " ")
         .trimmingCharacters(in: .whitespacesAndNewlines)
+    if raw.isEmpty { return nil }
     guard let match = raw.firstGroups(#"^(-?[\d\s.,]+)\s*(\S.*)?$"#) else {
         return BalanceResponse(balance: raw)
     }
@@ -757,8 +779,9 @@ func tariffChangeSucceeded(_ html: String, url: String) -> Bool {
     if parseTariffChangeInfo(html) != nil { return false }
     if errorText(html) != nil { return false }
     if looksLikeLogin(CabinetPage(html: html, url: url)) { return false }
-    // Явный отказ «Тариф не изменён» важнее эвристики step=1: кабинет часто
-    // возвращает тот же список учёток и при неудачной смене.
+    // Явный отказ важнее положительной эвристики: «не запланирован»
+    // содержит «запланирован», а step=1 возвращает тот же список учёток.
+    if cabinetExplicitRefusal(html) { return false }
     if tariffChangeUnchangedText(html) { return false }
     if tariffChangeSuccessText(html) { return true }
     // Кабинет после планирования часто возвращает список учёток step=1.
@@ -790,6 +813,7 @@ private func tariffChangeSuccessText(_ html: String) -> Bool {
         if text.isEmpty { return false }
         if text.contains("не удалось") || text.contains("ошиб") { return false }
         if text.contains("не измен") || text.contains("не смен") { return false }
+        if text.contains("не запланирован") || text.contains("не выполнен") { return false }
         let aboutTariff = text.contains("тариф")
         let done = text.contains("запланирован")
             || text.contains("изменен")

@@ -4,6 +4,16 @@ func connectResponseExceedsLimit(_ count: Int) -> Bool {
     count > ConnectClient.maxResponseBytes
 }
 
+/// Челлендж Beget разбираем до проверки кода: иначе 403 превратился бы
+/// в «сайт недоступен» и повтор с cookie не случился бы.
+func connectFetchShouldRetryBeget(body: String, alreadyUsedCookie: Bool, isChallenge: Bool) -> Bool {
+    !alreadyUsedCookie && isChallenge
+}
+
+func connectFetchUnavailable(status: Int, isChallenge: Bool) -> Bool {
+    !(200..<300).contains(status) && !isChallenge
+}
+
 /** Ошибка форм подключения: message уже по-русски и показывается в UI напрямую. */
 struct ConnectError: Error, LocalizedError {
     let message: String
@@ -301,10 +311,18 @@ struct ConnectClient {
         #endif
         let (data, response) = try await boundedData(for: request)
         try rejectForeignRedirect(response)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+        // Тело разбираем до кода ответа: челлендж Beget приходит и с ошибкой,
+        // и без разбора повтор с cookie не состоится.
+        let body = String(data: data, encoding: .utf8) ?? ""
+        let challenge = isBegetChallenge(body)
+        if connectFetchShouldRetryBeget(body: body, alreadyUsedCookie: begetCookie, isChallenge: challenge) {
+            return try await fetchPage(begetCookie: true)
+        }
+        if let code = (response as? HTTPURLResponse)?.statusCode,
+           connectFetchUnavailable(status: code, isChallenge: challenge) {
             throw ConnectError(message: "Сайт провайдера недоступен")
         }
-        return String(data: data, encoding: .utf8) ?? ""
+        return body
     }
 
     private func postForm(
