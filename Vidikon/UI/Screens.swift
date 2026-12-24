@@ -883,6 +883,11 @@ private struct AccessibilityViewIsModalBridge: UIViewRepresentable {
         uiView.isModal = isModal
         uiView.applyModalFlag()
     }
+
+    static func dismantleUIView(_ uiView: AccessibilityModalAnchorView, coordinator: ()) {
+        uiView.isModal = false
+        uiView.applyModalFlag()
+    }
 }
 
 private final class AccessibilityModalAnchorView: UIView {
