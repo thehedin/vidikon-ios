@@ -66,6 +66,11 @@ final class CabinetClient {
             stamp = stateLock.withLock { sessionStamp }
             start = try await fetch("/")
             try abortIfSessionCleared(stamp)
+            // После очистки cookie страница обязана быть формой входа:
+            // CSRF на кабинете без LoginForm ещё не значит, что можно слать пароль.
+            if !reloginShowsLoginForm(start) {
+                return .failure(message: "Не удалось открыть форму входа кабинета")
+            }
             csrf = csrfFrom(start.html)
         }
         guard let csrf else {
@@ -108,9 +113,8 @@ final class CabinetClient {
                 return .failure(message: "Не удалось разобрать форму смены пароля")
             }
             let token = UUID().uuidString
-            stateLock.withLock {
-                            pendingChanges[token] = pending.1
-                            pendingStamp[token] = sessionStamp
+            guard rememberPending(token: token, pending: pending.1, stamp: stamp) else {
+                throw CancellationError()
             }
             return .passwordChangeRequired(pendingToken: token, form: pending.0)
         }
@@ -129,16 +133,16 @@ final class CabinetClient {
             let form = try await passwordChangeForm()
             try abortIfSessionCleared(stamp)
             let token = UUID().uuidString
-            stateLock.withLock {
-                            pendingChanges[token] = PendingChange(
-                                login: login,
-                                action: form.action,
-                                csrf: form.csrf,
-                                r: form.r,
-                                submitName: form.submitName,
-                                submitValue: form.submitValue
-                            )
-                            pendingStamp[token] = sessionStamp
+            let pending = PendingChange(
+                login: login,
+                action: form.action,
+                csrf: form.csrf,
+                r: form.r,
+                submitName: form.submitName,
+                submitValue: form.submitValue
+            )
+            guard rememberPending(token: token, pending: pending, stamp: stamp) else {
+                throw CancellationError()
             }
             return .passwordChangeRequired(pendingToken: token, form: form)
         } catch is SessionExpiredError {
@@ -175,6 +179,7 @@ final class CabinetClient {
         guard let pending else {
             return .failure(message: "Нет активной сессии смены пароля")
         }
+        let stamp = stateLock.withLock { sessionStamp }
         if newPassword != confirmPassword {
             return .failure(message: "Пароли не совпадают")
         }
@@ -193,6 +198,7 @@ final class CabinetClient {
             ],
             referer: CabinetEndpoint.baseURL + "/api.php?r=password/index"
         )
+        try abortIfSessionCleared(stamp)
         if looksLikeLogin(response) {
             // Уже держим loginMutex: login() здесь дал бы дедлок.
             let result = try await loginAfterPasswordChange(
@@ -200,7 +206,7 @@ final class CabinetClient {
                 newPassword: newPassword,
                 currentPassword: currentPassword
             )
-            restorePendingOnFailure(result, token: pendingToken, pending: pending)
+            restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
             return result
         }
         let stillOnForm = Soup.parse(response.html)?
@@ -212,10 +218,9 @@ final class CabinetClient {
                 login: pending.login,
                 fallbackCsrf: csrfFrom(response.html) ?? pending.csrf
             )?.1 {
-                stateLock.withLock {
-                                    pendingChanges[pendingToken] = refreshed
-                                    pendingStamp[pendingToken] = sessionStamp
-                }
+                // Обновлённый CSRF пишем только в ту же сессию: clearSession
+                // уже снял pending, и запись после него вернула бы старый токен.
+                _ = rememberPending(token: pendingToken, pending: refreshed, stamp: stamp)
             }
             return .failure(
                 message: messageFrom(response.html) ?? errorText(response.html) ?? "Не удалось сменить пароль"
@@ -226,7 +231,7 @@ final class CabinetClient {
             newPassword: newPassword,
             currentPassword: currentPassword
         )
-        restorePendingOnFailure(result, token: pendingToken, pending: pending)
+        restorePendingOnFailure(result, token: pendingToken, pending: pending, stamp: stamp)
         return result
     }
 
@@ -711,7 +716,8 @@ final class CabinetClient {
     }
 
     private func clearSessionLocked() {
-        cookies.removeAll()
+        // Сначала штамп и поколение jar, потом очистка: запрос, который ещё
+        // в сети, увидит чужое поколение и не запишет cookie после выхода.
         stateLock.withLock {
             sessionStamp += 1
             pendingChanges.removeAll()
@@ -719,6 +725,7 @@ final class CabinetClient {
             cachedDashboard = nil
             agreementId = nil
         }
+        cookies.removeAll()
     }
 
     private func abortIfSessionCleared(_ stamp: Int) throws {
@@ -773,17 +780,34 @@ final class CabinetClient {
         }
     }
 
-    private func restorePendingOnFailure(_ result: LoginResult, token: String, pending: PendingChange) {
+    private func restorePendingOnFailure(
+        _ result: LoginResult,
+        token: String,
+        pending: PendingChange,
+        stamp: Int
+    ) {
         if shouldRestorePendingChange(result) {
-            stateLock.withLock {
-                            pendingChanges[token] = pending
-                            pendingStamp[token] = sessionStamp
-            }
+            // Восстанавливаем только в ту же сессию: иначе clearSession уже
+            // снял токен, а запись с новым штампом вернула бы его обратно.
+            _ = rememberPending(token: token, pending: pending, stamp: stamp)
         } else if case .success = result {
             // Пароль сменён: старый pending с CSRF больше не нужен.
             stateLock.withLock { pendingChanges[token] = nil }
         } else if case .failure(_, let changed) = result, changed {
             stateLock.withLock { pendingChanges[token] = nil }
+        }
+    }
+
+    /// Pending пишем только если сессия та же, в которой его выдали.
+    @discardableResult
+    private func rememberPending(token: String, pending: PendingChange, stamp: Int) -> Bool {
+        stateLock.withLock {
+            guard pendingWriteStillCurrent(capturedStamp: stamp, sessionStamp: sessionStamp) else {
+                return false
+            }
+            pendingChanges[token] = pending
+            pendingStamp[token] = stamp
+            return true
         }
     }
 
@@ -842,7 +866,10 @@ final class CabinetClient {
     }
 
     private func fetch(_ path: String, referer: String? = nil, ajax: Bool = false) async throws -> CabinetPage {
-        try await exchange(path: path, method: "GET", body: nil, referer: referer, ajax: ajax, gateway: false)
+        let stamp = stateLock.withLock { sessionStamp }
+        let page = try await exchange(path: path, method: "GET", body: nil, referer: referer, ajax: ajax, gateway: false)
+        try abortIfSessionCleared(stamp)
+        return page
     }
 
     private func submit(
@@ -853,7 +880,8 @@ final class CabinetClient {
         gateway: Bool = false,
         tolerateAuthError: Bool = false
     ) async throws -> CabinetPage {
-        try await exchange(
+        let stamp = stateLock.withLock { sessionStamp }
+        let page = try await exchange(
             path: path,
             method: "POST",
             body: formBody(fields),
@@ -862,6 +890,8 @@ final class CabinetClient {
             gateway: gateway,
             tolerateAuthError: tolerateAuthError
         )
+        try abortIfSessionCleared(stamp)
+        return page
     }
 
     private func exchange(
@@ -879,6 +909,9 @@ final class CabinetClient {
         if !isCabinetURL(current) {
             throw CabinetFailure(message: CabinetEndpoint.unsafeRedirect)
         }
+        // Поколение jar фиксируем до сети: clearSession во время запроса
+        // не должен принять Set-Cookie уже закрытой сессии.
+        let cookieGeneration = cookies.currentGeneration()
         var verb = method
         var payload = body
         for _ in 0..<20 {
@@ -902,7 +935,7 @@ final class CabinetClient {
                 maxBytes: CabinetEndpoint.maxBytes
             )
             let parsed = cookiesFrom(response: response.http, url: current)
-            cookies.store(parsed, for: current.host ?? "")
+            cookies.store(parsed, for: current.host ?? "", generation: cookieGeneration)
             let code = response.http.statusCode
             if (300..<400).contains(code) {
                 guard let target = resolveRedirect(
@@ -982,16 +1015,17 @@ final class CabinetClient {
             throw CabinetFailure(message: "Не удалось разобрать форму смены пароля")
         }
         let token = UUID().uuidString
-        stateLock.withLock {
-            pendingChanges[token] = PendingChange(
-                login: login,
-                action: form.action,
-                csrf: form.csrf,
-                r: form.r,
-                submitName: form.submitName,
-                submitValue: form.submitValue
-            )
-            pendingStamp[token] = sessionStamp
+        let stamp = stateLock.withLock { sessionStamp }
+        let pending = PendingChange(
+            login: login,
+            action: form.action,
+            csrf: form.csrf,
+            r: form.r,
+            submitName: form.submitName,
+            submitValue: form.submitValue
+        )
+        guard rememberPending(token: token, pending: pending, stamp: stamp) else {
+            throw CancellationError()
         }
         throw PasswordChangeRequiredError(pendingToken: token, form: form)
     }
@@ -1027,6 +1061,22 @@ final class CabinetClient {
         }
         return built
     }
+
+    func sessionStampForTest() -> Int {
+        stateLock.withLock { sessionStamp }
+    }
+
+    func cookieGenerationForTest() -> Int {
+        cookies.currentGeneration()
+    }
+
+    func cookieCountForTest() -> Int {
+        cookies.storedCount()
+    }
+
+    func storeCookieForTest(_ cookie: StoredCookie, generation: Int) {
+        cookies.store([cookie], for: cookie.normalizedDomain, generation: generation)
+    }
 }
 
 private func cabinetMessage(_ error: Error, fallback: String) -> String {
@@ -1050,6 +1100,11 @@ private extension LoginResult {
 
 func pendingChangeBelongsToSession(tokenStamp: Int?, sessionStamp: Int) -> Bool {
     tokenStamp == sessionStamp
+}
+
+/// Запись pending допустима только в то же поколение сессии, где её начали.
+func pendingWriteStillCurrent(capturedStamp: Int, sessionStamp: Int) -> Bool {
+    capturedStamp == sessionStamp
 }
 
 private extension Document {

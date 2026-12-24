@@ -54,12 +54,30 @@ struct StoredCookie: Equatable {
 
 final class MemoryCookieJar {
     private var cookies: [String: StoredCookie] = [:]
+    /// Поколение jar: clearSession поднимает его вместе с очисткой, чтобы
+    /// ответ запроса, начатого до выхода, не записал cookie уже после неё.
+    private var generation = 0
     private let lock = NSLock()
 
-    func store(_ incoming: [StoredCookie], for host: String) {
+    func currentGeneration() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func storedCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return cookies.count
+    }
+
+    func store(_ incoming: [StoredCookie], for host: String, generation expected: Int? = nil) {
         if incoming.isEmpty { return }
         lock.lock()
         defer { lock.unlock() }
+        // Запись чужого поколения отбрасываем под тем же lock, что и очистка:
+        // иначе проверка снаружи и store успели бы разъехаться с removeAll.
+        if let expected, generation != expected { return }
         for cookie in incoming {
             var stored = cookie
             if let existing = cookies[cookie.key] {
@@ -95,9 +113,15 @@ final class MemoryCookieJar {
 
     func removeAll() {
         lock.lock()
+        generation += 1
         cookies.removeAll()
         lock.unlock()
     }
+}
+
+/// Cookie пишем только в то поколение jar, в котором начался запрос.
+func cookieWriteStillCurrent(requestGeneration: Int, jarGeneration: Int) -> Bool {
+    requestGeneration == jarGeneration
 }
 
 func cookiesFrom(response: HTTPURLResponse, url: URL) -> [StoredCookie] {

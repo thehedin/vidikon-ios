@@ -149,3 +149,9 @@ actor SessionGate {
         }
     }
 }
+
+/// После повторного открытия формы входа кабинет должен показать именно её.
+/// Иначе POST логина мог бы принять уже открытый чужой кабинет за успешный вход.
+func reloginShowsLoginForm(_ page: CabinetPage) -> Bool {
+    looksLikeLogin(page)
+}
