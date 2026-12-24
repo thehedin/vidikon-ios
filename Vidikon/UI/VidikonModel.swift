@@ -180,6 +180,9 @@ struct CabinetUIState {
     var activeProfile: Profile? { savedProfiles.first { $0.id == activeProfileId } }
     var sessionBusy: Bool {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
+            || tariffListBusy || tariffChangeBusy
+            || marketAlbumsBusy || marketProductsBusy
+            || paymentGatewayUrl != nil
     }
 
     /// Григорианский календарь в поясе устройства: даты кабинета не должны
@@ -281,19 +284,30 @@ func notificationDeepLinkIsReady(
     pendingToken: String?,
     profilesLoaded: Bool,
     sessionBusy: Bool,
-    autoLoggingIn: Bool
+    autoLoggingIn: Bool,
+    paymentGatewayOpen: Bool = false
 ) -> Bool {
     !locked
         && pendingToken == nil
         && profilesLoaded
         && !sessionBusy
         && !autoLoggingIn
+        && !paymentGatewayOpen
 }
 
 /// После таймаута вкладку и абонента меняем только если deep-link
 /// реально готов и замок не закрывает кабинет.
-func notificationDeepLinkMayApply(ready: Bool, locked: Bool) -> Bool {
-    ready && !locked
+func notificationDeepLinkMayApply(
+    ready: Bool,
+    locked: Bool,
+    paymentGatewayOpen: Bool = false
+) -> Bool {
+    ready && !locked && !paymentGatewayOpen
+}
+
+/// Пока открыт шлюз, deep-link не меняет вкладку кабинета под окном оплаты.
+func notificationTabMayApply(paymentGatewayOpen: Bool) -> Bool {
+    !paymentGatewayOpen
 }
 
 /// Закрытие шлюза без прогресса гасит заявку только того абонента,
@@ -311,6 +325,42 @@ func pendingPaymentMayClearOnAbandonedClose(
 
 func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
     !sceneActive && (pinEnabled || corrupted)
+}
+
+/// Повторный вход использует снимок пары из read(), а не живые поля сессии.
+func reauthCredentialPair(capturedLogin: String?, capturedPassword: String?) -> (login: String, password: String) {
+    (capturedLogin ?? "", capturedPassword ?? "")
+}
+
+/// Нижний слой прячем от VoiceOver, пока сверху замок, оплата или неактивная сцена.
+func baseUIHiddenFromAccessibility(
+    locked: Bool,
+    corrupted: Bool,
+    paymentGatewayOpen: Bool,
+    paymentResultVisible: Bool,
+    sceneActive: Bool
+) -> Bool {
+    locked
+        || corrupted
+        || paymentGatewayOpen
+        || paymentResultVisible
+        || !sceneActive
+}
+
+/// Шлюз и итог оплаты остаются в дереве доступности, пока их не закрыл замок,
+/// повреждённая защита, более поздний оверлей или уход сцены с переднего плана.
+func paymentOverlayHiddenFromAccessibility(
+    locked: Bool,
+    corrupted: Bool,
+    sceneActive: Bool,
+    coveredByLaterOverlay: Bool
+) -> Bool {
+    locked || corrupted || !sceneActive || coveredByLaterOverlay
+}
+
+/// Пока приложение неактивно, кабинет и замок под занавесом не читаются VoiceOver.
+func rootHiddenFromAccessibility(sceneActive: Bool) -> Bool {
+    !sceneActive
 }
 
 /// Итог оплаты публикуем только для той же заявки и той же эпохи сессии.
@@ -348,6 +398,11 @@ func sessionWorkMayPublish(
 
 /// Пока открыт шлюз оплаты, deep-link не переключает абонента сразу.
 func profileSwitchMayStartNow(paymentGatewayOpen: Bool) -> Bool {
+    !paymentGatewayOpen
+}
+
+/// startProfile не входит в другого абонента, пока открыто окно оплаты.
+func startProfileMayRun(paymentGatewayOpen: Bool) -> Bool {
     !paymentGatewayOpen
 }
 
@@ -626,6 +681,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 if saved?.activeFor(login) == nil {
                     client.clearSession()
                     client = CabinetClient()
+                    bindSessionGate()
                     let limit = (saved?.profiles.count ?? 0) >= ProfileRules.maxProfiles
                     state.loading = false
                     state.autoLoggingIn = false
@@ -724,6 +780,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         if let saved = backup {
             client.clearSession()
             client = saved.client
+            bindSessionGate()
             let profilesNow = profiles.state()
             state = saved.state
             state.loading = false
@@ -1998,7 +2055,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     func switchProfileForNotification(id: String) -> Bool {
         // Пока открыт шлюз, попытку deep-link не считаем: иначе лимит
         // кончится раньше, чем закроется окно оплаты.
-        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil)
+            || !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
             deferredProfileSwitch = (id, true)
             return false
         }
@@ -2101,6 +2159,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if profileRemovalClearsSessionBeforeSwitch(removedActive: removedActive) {
                 client.clearSession()
                 client = CabinetClient()
+                bindSessionGate()
                 state.token = nil
                 state.sessionLogin = nil
                 state.sessionPassword = nil
@@ -2142,6 +2201,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
+        bindSessionGate()
         backup = nil
         if wipeClearsNotificationOpenPending() {
             pendingNotification = nil
@@ -2304,6 +2364,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Тихий автологин из уведомления. loseSession сбрасывает флаг попытки,
     /// поэтому временная потеря сессии не «съедает» deep-link.
     func loginForNotification() {
+        guard notificationTabMayApply(paymentGatewayOpen: state.paymentGatewayUrl != nil) else { return }
         guard !state.profilesDamaged else { return }
         guard NotificationLoginPolicy.shouldStart(
             token: state.token,
@@ -2322,6 +2383,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     func applyNotificationTab(_ tab: HomeTab) {
+        guard notificationTabMayApply(paymentGatewayOpen: state.paymentGatewayUrl != nil) else { return }
         subScreen = nil
         self.tab = tab
     }
@@ -2398,6 +2460,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
+        // Окно оплаты ещё открыто: вход другого абонента унёс бы заявку и итог.
+        if !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+            state.profileBusy = false
+            return
+        }
         let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
         let next = CabinetClient()
         let generation = bump()
@@ -2444,6 +2511,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 }
                 client.clearSession()
                 client = next
+                bindSessionGate()
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
@@ -2466,6 +2534,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 }
                 client.clearSession()
                 client = next
+                bindSessionGate()
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved)
             }
@@ -2481,6 +2550,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 backup = nil
             }
             client = next
+            bindSessionGate()
             state.profileBusy = false
             state.loading = false
             state.token = nil
@@ -2555,6 +2625,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
+        bindSessionGate()
         backup = nil
         greetingActive = false
         let saved = profiles.state()
@@ -2675,19 +2746,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // сменившиеся login/password другого поколения.
             let login = state.sessionLogin
             let password = state.sessionPassword
+            let credentials = reauthCredentialPair(capturedLogin: login, capturedPassword: password)
+            // Живые клиент и поколение закрывают чужие полёты до повторного входа.
+            await gate.bind(client: self.client, generation: self.generation)
             try await gate.reauthenticate(
                 enteredAt: startedAt,
                 client: active,
                 generation: generation,
-                login: login,
-                password: password
+                login: credentials.login,
+                password: credentials.password
             ) {
                 guard self.generation == generation else {
                     throw CabinetFailure(message: "Сессия восстановлена. Повторите действие.")
                 }
                 let outcome = try await active.login(
-                    login: login ?? "",
-                    password: password ?? ""
+                    login: credentials.login,
+                    password: credentials.password
                 )
                 if case .passwordChangeRequired(let token, let form) = outcome,
                    reauthMayPublishPendingChange(capturedGeneration: generation, currentGeneration: self.generation) {
@@ -2710,7 +2784,15 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private func bump() -> Int {
         generation += 1
         startupEpoch.set(generation)
+        bindSessionGate()
         return generation
+    }
+
+    /// Смена поколения или клиента отменяет чужой повторный вход в SessionGate.
+    private func bindSessionGate() {
+        let current = client
+        let currentGeneration = generation
+        Task { await gate.bind(client: current, generation: currentGeneration) }
     }
 
     /// Эпоха сессии, а не номер операции: новая оплата/тариф не должна

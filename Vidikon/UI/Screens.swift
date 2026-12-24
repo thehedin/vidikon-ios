@@ -29,6 +29,7 @@ enum VidikonPalette {
 struct VidikonRoot: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var scenePhase
     // Приветствие живёт в модели (greetingActive): флаг ставится синхронно
     // с токеном, поэтому ни кабинет, ни стартовый экран не мелькают.
 
@@ -45,6 +46,7 @@ struct VidikonRoot: View {
             model.state.autoLoggingIn ? "1" : "0",
             model.state.pendingToken ?? "",
             model.state.profilesLoaded ? "1" : "0",
+            model.state.paymentGatewayUrl != nil ? "1" : "0",
         ].joined(separator: "|")
     }
 
@@ -55,20 +57,53 @@ struct VidikonRoot: View {
             pendingToken: model.state.pendingToken,
             profilesLoaded: model.state.profilesLoaded,
             sessionBusy: model.state.sessionBusy,
-            autoLoggingIn: model.state.autoLoggingIn
+            autoLoggingIn: model.state.autoLoggingIn,
+            paymentGatewayOpen: model.state.paymentGatewayUrl != nil
         )
     }
 
-    /// Замок или экран повреждённой защиты закрывают кабинет: нижний слой
-    /// нельзя оставлять в VoiceOver и в hit testing.
-    private var pinCoverVisible: Bool {
-        model.security.corrupted || lock.isLocked
+    /// Замок, повреждённая защита, окна оплаты и неактивная сцена закрывают
+    /// кабинет: нижний слой нельзя оставлять в VoiceOver и в hit testing.
+    private var paymentGatewayOpen: Bool {
+        model.state.paymentGatewayUrl != nil
+    }
+
+    private var paymentResultVisible: Bool {
+        model.state.paymentResult != nil
+    }
+
+    private var baseUIAccessibilityHidden: Bool {
+        baseUIHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            paymentGatewayOpen: paymentGatewayOpen,
+            paymentResultVisible: paymentResultVisible,
+            sceneActive: scenePhase == .active
+        )
+    }
+
+    private var paymentGatewayAccessibilityHidden: Bool {
+        paymentOverlayHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            sceneActive: scenePhase == .active,
+            coveredByLaterOverlay: paymentResultVisible
+        )
+    }
+
+    private var paymentResultAccessibilityHidden: Bool {
+        paymentOverlayHiddenFromAccessibility(
+            locked: lock.isLocked,
+            corrupted: model.security.corrupted,
+            sceneActive: scenePhase == .active,
+            coveredByLaterOverlay: false
+        )
     }
 
     var body: some View {
         ZStack {
-            // Кабинет, оплата и стартовые экраны — под замком. Сам LockScreen
-            // и CorruptedProtectionView остаются доступными.
+            // Кабинет и стартовые экраны — под замком и окнами оплаты.
+            // LockScreen, шлюз и итог оплаты остаются доступными, пока они сверху.
             ZStack {
                 VidikonPalette.canvas.ignoresSafeArea()
                 if !model.state.profilesLoaded {
@@ -107,32 +142,44 @@ struct VidikonRoot: View {
                 } else {
                     HomeView()
                 }
-                // Нативное окно оплаты — поверх всего: шлюз внутри приложения,
-                // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
-                // возвращает на вкладку «Баланс» и показывает итог — но только
-                // если пользователь дошёл дальше страницы ввода карты.
-                if let gatewayUrl = model.state.paymentGatewayUrl {
-                    PaymentGatewayScreen(
-                        url: gatewayUrl,
-                        onClose: { progressed in
-                            model.paymentWindowClosed(progressed: progressed)
-                            model.applyNotificationTab(.balance)
-                        }
-                    )
-                }
-                // Итог оплаты: крупный статус и свежий баланс при зачислении.
-                if let result = model.state.paymentResult {
-                    PaymentResultScreen(result: result) {
-                        model.dismissPaymentResult()
-                    }
-                }
             }
-            .accessibilityHidden(pinCoverVisible)
-            .allowsHitTesting(!pinCoverVisible)
+            .accessibilityHidden(baseUIAccessibilityHidden)
+            .allowsHitTesting(!baseUIAccessibilityHidden)
+            // Нативное окно оплаты — поверх кабинета: шлюз внутри приложения,
+            // ввод карты остаётся на HTTPS-странице шлюза. Закрытие окна
+            // возвращает на вкладку «Баланс» и показывает итог — но только
+            // если пользователь дошёл дальше страницы ввода карты.
+            if let gatewayUrl = model.state.paymentGatewayUrl {
+                PaymentGatewayScreen(
+                    url: gatewayUrl,
+                    onClose: { progressed in
+                        model.paymentWindowClosed(progressed: progressed)
+                        model.applyNotificationTab(.balance)
+                    }
+                )
+                .accessibilityHidden(paymentGatewayAccessibilityHidden)
+                .allowsHitTesting(!paymentGatewayAccessibilityHidden)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityViewIsModal(true)
+            }
+            // Итог оплаты: крупный статус и свежий баланс при зачислении.
+            if let result = model.state.paymentResult {
+                PaymentResultScreen(result: result) {
+                    model.dismissPaymentResult()
+                }
+                .accessibilityHidden(paymentResultAccessibilityHidden)
+                .allowsHitTesting(!paymentResultAccessibilityHidden)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityViewIsModal(true)
+            }
             if model.security.corrupted {
                 CorruptedProtectionView()
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityViewIsModal(true)
             } else if lock.isLocked {
                 LockScreen()
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityViewIsModal(true)
             }
         }
         .foregroundStyle(VidikonPalette.ink)
@@ -153,7 +200,8 @@ struct VidikonRoot: View {
             // не переключаем и вкладку не применяем, запрос не съедаем.
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             // При тихом холодном старте сессии ещё может не быть:
             // поднимаем её без показа экрана входа и ошибок.
@@ -176,7 +224,8 @@ struct VidikonRoot: View {
             guard !Task.isCancelled else { return }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
@@ -202,7 +251,8 @@ struct VidikonRoot: View {
             guard !Task.isCancelled else { return }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
@@ -211,6 +261,7 @@ struct VidikonRoot: View {
                 // открываем и запрос не съедаем — повтор после sessionBusy.
                 return
             }
+            guard notificationTabMayApply(paymentGatewayOpen: model.state.paymentGatewayUrl != nil) else { return }
             model.applyNotificationTab(request.tab)
             model.consumeNotification()
         }
@@ -806,6 +857,55 @@ extension String {
     var nilIfBlank: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// SwiftUI не объявляет UIKit `accessibilityViewIsModal`: ставим флаг на
+/// ближайший UIView оверлея, чтобы VoiceOver не уходил на соседний слой.
+extension View {
+    func accessibilityViewIsModal(_ modal: Bool) -> some View {
+        background(AccessibilityViewIsModalBridge(isModal: modal))
+    }
+}
+
+private struct AccessibilityViewIsModalBridge: UIViewRepresentable {
+    var isModal: Bool
+
+    func makeUIView(context: Context) -> AccessibilityModalAnchorView {
+        let view = AccessibilityModalAnchorView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isModal = isModal
+        return view
+    }
+
+    func updateUIView(_ uiView: AccessibilityModalAnchorView, context: Context) {
+        uiView.isModal = isModal
+        uiView.applyModalFlag()
+    }
+
+    static func dismantleUIView(_ uiView: AccessibilityModalAnchorView, coordinator: ()) {
+        uiView.isModal = false
+        uiView.applyModalFlag()
+    }
+}
+
+private final class AccessibilityModalAnchorView: UIView {
+    var isModal = false
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        applyModalFlag()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyModalFlag()
+    }
+
+    func applyModalFlag() {
+        accessibilityViewIsModal = isModal
+        superview?.accessibilityViewIsModal = isModal
     }
 }
 
