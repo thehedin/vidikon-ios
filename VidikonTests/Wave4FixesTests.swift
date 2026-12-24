@@ -155,9 +155,10 @@ final class Wave4FixesTests: XCTestCase {
         XCTAssertNotNil(PinStore.allowedIterations(nil))
     }
 
-    func testUnparsedBalanceStillAdvancesCheckStamp() {
-        XCTAssertTrue(balanceCheckShouldAdvance(parsedBalance: false, parsedRent: true))
-        XCTAssertTrue(balanceCheckShouldAdvance(parsedBalance: true, parsedRent: false))
+    func testUnparsedBalanceDoesNotAdvanceCheckStamp() {
+        XCTAssertFalse(balanceCheckShouldAdvance(parsedBalance: false, parsedRent: true))
+        XCTAssertFalse(balanceCheckShouldAdvance(parsedBalance: true, parsedRent: false))
+        XCTAssertTrue(balanceCheckShouldAdvance(parsedBalance: true, parsedRent: true))
         let merged = mergedSeenPaymentKeys(planned: ["a"], current: ["b"], known: ["a", "b"])
         XCTAssertEqual(merged, ["a", "b"])
     }
