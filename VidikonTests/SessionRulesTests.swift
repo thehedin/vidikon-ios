@@ -83,6 +83,7 @@ final class SessionRulesTests: XCTestCase {
         let actions = WipeActions(
             cancelBackground: { events.append("cancel") },
             markPending: { events.append("mark"); return true },
+            restoreAfterMarkFailed: { events.append("restore") },
             clearLegacy: { events.append("legacy"); return true },
             clearProfiles: { events.append("profiles"); return true },
             clearNotifications: { events.append("notifications"); return true },
@@ -98,13 +99,17 @@ final class SessionRulesTests: XCTestCase {
         XCTAssertEqual(performWipe(actions), .completed)
         XCTAssertEqual(
             events,
-            ["cancel", "mark", "legacy", "profiles", "lock", "notifications", "delivered", "unlock", "pin", "clear-marker"]
+            ["mark", "cancel", "legacy", "profiles", "lock", "notifications", "delivered", "unlock", "pin", "clear-marker"]
         )
         XCTAssertEqual(wipeUserMessage(.markFailed), WipeMessage.markFailed)
         XCTAssertEqual(wipeUserMessage(.incomplete), WipeMessage.incomplete)
+        var failedEvents: [String] = []
         var failed = actions
-        failed.markPending = { false }
+        failed.markPending = { failedEvents.append("mark"); return false }
+        failed.cancelBackground = { failedEvents.append("cancel") }
+        failed.restoreAfterMarkFailed = { failedEvents.append("restore") }
         XCTAssertEqual(performWipe(failed), .markFailed)
+        XCTAssertEqual(failedEvents, ["mark", "restore"])
         var pinLast = actions
         pinLast.clearProfiles = { false }
         var pinCalled = false
