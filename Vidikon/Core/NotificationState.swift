@@ -40,6 +40,32 @@ enum NotificationKeys {
         lastBalanceCheck,
         balanceNotifiedCycle,
     ]
+
+    static let ownedBases: Set<String> = [
+        post,
+        postId,
+        seenPayments,
+        paymentBaselineReady,
+        notifiedInsufficient,
+        lastPaymentCheck,
+        lastBalanceCheck,
+        balanceNotifiedCycle,
+        scheduleVersion,
+        lastNewsCheck,
+        pendingPaymentSum,
+        pendingPaymentStartedAt,
+        prefMaster,
+        prefNews,
+        prefBalance,
+        prefPayments,
+    ]
+}
+
+/// Ключ принадлежит состоянию уведомлений: база или база@профиль.
+func notificationStateOwnsKey(_ key: String) -> Bool {
+    if NotificationKeys.ownedBases.contains(key) { return true }
+    guard let at = key.firstIndex(of: "@") else { return false }
+    return NotificationKeys.ownedBases.contains(String(key[..<at]))
 }
 
 func legacyMigrationPlan(
@@ -83,10 +109,21 @@ final class NotificationStateStore {
     static let suiteName = "vidikon_notification_state"
     let profileId: String?
     private let defaults: UserDefaults
+    /// Suite недоступен и пишем в .standard: clear не должен стирать чужие ключи.
+    private let usesStandardFallback: Bool
 
     init(profileId: String? = nil, defaults: UserDefaults? = nil) {
         self.profileId = profileId
-        self.defaults = defaults ?? UserDefaults(suiteName: Self.suiteName) ?? .standard
+        if let defaults {
+            self.defaults = defaults
+            self.usesStandardFallback = defaults === UserDefaults.standard
+        } else if let suite = UserDefaults(suiteName: Self.suiteName) {
+            self.defaults = suite
+            self.usesStandardFallback = false
+        } else {
+            self.defaults = .standard
+            self.usesStandardFallback = true
+        }
         if profileId != nil {
             migrateLegacyState()
         }
@@ -186,11 +223,17 @@ final class NotificationStateStore {
     }
 
     func clear() -> Bool {
+        if usesStandardFallback {
+            // Fallback на .standard: снимаем только свои ключи, иначе wipe
+            // стёр бы PIN, wipe-маркер и прочие настройки приложения.
+            for key in defaults.dictionaryRepresentation().keys where notificationStateOwnsKey(key) {
+                defaults.removeObject(forKey: key)
+            }
+            return defaults.synchronize()
+        }
         // Только собственный домен suite: dictionaryRepresentation() содержит
-        // ещё глобальный и регистрационный домены, а при fallback на .standard
-        // очистка стёрла бы все настройки приложения.
-        let domain = UserDefaults(suiteName: Self.suiteName)
-            .flatMap { $0.persistentDomain(forName: Self.suiteName) }
+        // ещё глобальный и регистрационный домены.
+        let domain = defaults.persistentDomain(forName: Self.suiteName)
             ?? defaults.dictionaryRepresentation()
         for key in domain.keys {
             defaults.removeObject(forKey: key)
@@ -201,6 +244,7 @@ final class NotificationStateStore {
     func clearProfile(_ profileId: String) {
         let suffix = "@\(profileId)"
         for key in defaults.dictionaryRepresentation().keys where key.hasSuffix(suffix) {
+            if usesStandardFallback && !notificationStateOwnsKey(key) { continue }
             defaults.removeObject(forKey: key)
         }
     }
