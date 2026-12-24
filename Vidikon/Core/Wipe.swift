@@ -101,7 +101,12 @@ final class WipeService {
     private func makeActions(mark: Bool) -> WipeActions {
         WipeActions(
             cancelBackground: { self.engine.cancel() },
-            markPending: { mark ? WipeState.markPending() : true },
+            markPending: {
+                // Поколение двигаем под тем же lock, что и запись миграции:
+                // иначе migrateLegacy успеет записать пару после wipe.
+                ProfileMutationEpoch.bumpUnderProfilesLock()
+                return mark ? WipeState.markPending() : true
+            },
             clearLegacy: { self.legacy.clear() },
             clearProfiles: { self.profiles.clear() },
             clearNotifications: { self.notifications.clear() },
