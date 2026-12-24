@@ -328,11 +328,30 @@ func pendingPaymentMayClearOnAbandonedClose(
     progressed: Bool,
     profileBusy: Bool,
     gatewayProfileId: String?,
-    pendingProfileId: String
+    pendingProfileId: String,
+    gatewayStartedAt: Int64 = 0,
+    pendingStartedAt: Int64 = 0
 ) -> Bool {
     guard !progressed, !profileBusy else { return false }
     guard let gatewayProfileId else { return false }
-    return gatewayProfileId == pendingProfileId
+    guard gatewayProfileId == pendingProfileId else { return false }
+    if gatewayStartedAt != 0, pendingStartedAt != 0, gatewayStartedAt != pendingStartedAt {
+        return false
+    }
+    return true
+}
+
+/// Закрытие окна относится к той же заявке: тот же абонент и то же startedAt.
+func paymentWindowCloseMatchesRequest(
+    gatewayProfileId: String?,
+    currentProfileId: String?,
+    gatewayStartedAt: Int64,
+    currentStartedAt: Int64
+) -> Bool {
+    guard let gatewayProfileId, let currentProfileId else { return false }
+    guard gatewayProfileId == currentProfileId else { return false }
+    if gatewayStartedAt == 0 { return currentStartedAt == 0 }
+    return gatewayStartedAt == currentStartedAt
 }
 
 func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool) -> Bool {
@@ -548,6 +567,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Абонент, для которого открыт шлюз: закрытие окна не должно гасить
     /// живую заявку другого профиля.
     private var paymentGatewayProfileId: String?
+    /// startedAt заявки, для которой открыт шлюз: запоздалое закрытие
+    /// не должно гасить уже новую оплату.
+    private var paymentGatewayStartedAt: Int64 = 0
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
     /// Холодный старт: wipe отменяет задачу, иначе migrateLegacy успеет записать пару.
@@ -1048,6 +1070,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
     }
 
     func submitPayment(sum: String, email: String) {
@@ -1069,6 +1092,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.paymentGatewayUrl = url
                 // Запоминаем владельца окна до возможной смены абонента.
                 paymentGatewayProfileId = state.activeProfileId ?? legacyProfileId
+                paymentGatewayStartedAt = VidikonLocks.notifications.withLock {
+                    NotificationStateStore(profileId: paymentGatewayProfileId ?? legacyProfileId)
+                        .pendingPaymentStartedAt
+                }
             } catch is SessionExpiredError {
                 guard self.opStillCurrent(generation) else { return }
                 loseSession("Сессия истекла. Войдите в кабинет снова.")
@@ -1116,25 +1143,38 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      */
     func paymentWindowClosed(progressed: Bool) {
         let gatewayProfileId = paymentGatewayProfileId
+        let gatewayStartedAt = paymentGatewayStartedAt
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         state.paymentGatewayUrl = nil
         let deferred = deferredProfileSwitch
         deferredProfileSwitch = nil
         // Пока меняется абонент, закрытие шлюза не должно чистить чужую
         // заявку и публиковать итог прошлого кабинета.
         if !state.profileBusy {
+            let pendingProfileId = state.activeProfileId ?? legacyProfileId
+            let pendingStartedAt = VidikonLocks.notifications.withLock {
+                NotificationStateStore(profileId: pendingProfileId).pendingPaymentStartedAt
+            }
+            let sameRequest = paymentWindowCloseMatchesRequest(
+                gatewayProfileId: gatewayProfileId,
+                currentProfileId: pendingProfileId,
+                gatewayStartedAt: gatewayStartedAt,
+                currentStartedAt: pendingStartedAt
+            )
             if progressed {
-                checkPendingCredit()
+                if sameRequest { checkPendingCredit() }
             } else {
                 // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
                 // не показываем «Ожидание зачисления...» при следующем возвращении.
                 // Чужая живая заявка (другой абонент) при этом не гасится.
-                let pendingProfileId = state.activeProfileId ?? legacyProfileId
                 if pendingPaymentMayClearOnAbandonedClose(
                     progressed: progressed,
                     profileBusy: state.profileBusy,
                     gatewayProfileId: gatewayProfileId,
-                    pendingProfileId: pendingProfileId
+                    pendingProfileId: pendingProfileId,
+                    gatewayStartedAt: gatewayStartedAt,
+                    pendingStartedAt: pendingStartedAt
                 ) {
                     clearPendingPayment()
                 }
@@ -2230,6 +2270,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         resultPollJob?.cancel()
         resultPollJob = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         client.clearSession()
         client = CabinetClient()
         bindSessionGate()
@@ -2461,6 +2502,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.paymentSuggestedSum = nil
         state.paymentGatewayUrl = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         state.paymentResult = nil
         state.paymentBusy = false
         state.paymentMessage = nil
@@ -2676,6 +2718,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         resultPollJob?.cancel()
         resultPollJob = nil
         paymentGatewayProfileId = nil
+        paymentGatewayStartedAt = 0
         client.clearSession()
         client = CabinetClient()
         bindSessionGate()
