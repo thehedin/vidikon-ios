@@ -291,6 +291,18 @@ func wipeClearsStartupTask() -> Bool { true }
 
 func wipeClearsGreetingFromAutoLogin() -> Bool { true }
 
+func creditCheckMayRun(pendingToken: String?) -> Bool {
+    pendingToken == nil
+}
+
+func notificationWaitShouldRestart(
+    ready: Bool,
+    timedOut: Bool,
+    attemptsExhausted: Bool
+) -> Bool {
+    (!ready && timedOut) || attemptsExhausted
+}
+
 /// Deep-link готов только при снятом замке и свободной сессии.
 /// Истечение ожидания само по себе готовностью не считается.
 func notificationDeepLinkIsReady(
@@ -950,7 +962,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.profile = data.2
                 updateSnapshot(dashboard: data.0, profile: data.2)
                 if shouldCheckPendingCreditAfterCabinetLoad(hasToken: state.token != nil) {
-                    checkPendingCredit()
+                    if resultDismissed {
+                        quietCreditCheck()
+                    } else {
+                        checkPendingCredit()
+                    }
                 }
             } catch is SessionExpiredError {
                 guard self.generation == generation else { return }
@@ -959,6 +975,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 return
             } catch let required as PasswordChangeRequiredError {
                 guard self.generation == generation else { return }
+                invalidateOps()
                 state.loading = false
                 // Реальный токен из ошибки нужен экрану смены пароля: с
                 // заглушкой «required» он не нашёл бы pendingChanges.
@@ -1209,6 +1226,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             notificationOpenPending: notificationOpenPending,
             paymentGatewayOpen: state.paymentGatewayUrl != nil
         ) else { return }
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
         // Экран результата уже опрашивает зачисление сам.
         if resultPollJob != nil { return }
         if resultDismissed {
@@ -1226,6 +1244,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private func checkPendingCredit() {
         // Без активной сессии проверять нечем: холодный старт сначала логинится.
         guard state.token != nil else { return }
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
+        if resultDismissed {
+            quietCreditCheck()
+            return
+        }
         guard sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: false) else { return }
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
@@ -1402,6 +1425,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      * обновляем баланс и показываем уведомление, экран не открываем заново.
      */
     private func quietCreditCheck() {
+        guard creditCheckMayRun(pendingToken: state.pendingToken) else { return }
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
         let startedAt = store.pendingPaymentStartedAt
