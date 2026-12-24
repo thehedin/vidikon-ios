@@ -151,6 +151,7 @@ final class PinStore {
             record.lockoutStartedWall = 0
             if saveRecordLocked(record) {
                 clearUnsavedLockout()
+                clearLegacyAttemptDefaults()
             } else {
                 // PIN верный, запись не удалась: лимит в памяти снимаем,
                 // иначе следующий verify снова увидит паузу.
@@ -159,7 +160,6 @@ final class PinStore {
                 Self.unsavedLockoutStarted = 0
                 Self.unsavedLockoutStartedWall = 0
             }
-            clearLegacyAttemptDefaults()
         } else {
             let failures = (record.failedAttempts ?? 0) + 1
             record.failedAttempts = failures
@@ -169,6 +169,7 @@ final class PinStore {
             record.lockoutStartedWall = delay > 0 ? wallNow() : 0
             if saveRecordLocked(record) {
                 clearUnsavedLockout()
+                clearLegacyAttemptDefaults()
             } else {
                 // Сбой записи не снимает лимит: держим счётчик в памяти.
                 Self.unsavedFailures = failures
@@ -176,7 +177,6 @@ final class PinStore {
                 Self.unsavedLockoutStarted = record.lockoutStartedUptime ?? 0
                 Self.unsavedLockoutStartedWall = record.lockoutStartedWall ?? 0
             }
-            clearLegacyAttemptDefaults()
         }
         return ok
     }
