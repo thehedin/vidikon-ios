@@ -110,7 +110,7 @@ func matchPendingPayment(
 ) -> Payment? {
     let attemptDate = Date(timeIntervalSince1970: Double(startedAt) / 1000)
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(identifier: "Europe/Moscow") ?? .current
+    calendar.timeZone = moscowTimeZone()
     let parts = calendar.dateComponents([.year, .month, .day], from: attemptDate)
     let attemptDay = (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
     let expectedAmount = parseMoney(expectedSum)
@@ -129,7 +129,9 @@ func matchPendingPayment(
             amountRank = 1
         }
         let id = Int64(payment.paymentId?.trimmingCharacters(in: .whitespaces) ?? "") ?? Int64.max
-        return (paymentDayNumber(payment), amountRank, id)
+        // Точная сумма важнее дня: иначе более ранний платёж с другой суммой
+        // закрыл бы заявку раньше совпавшей записи.
+        return (amountRank, paymentDayNumber(payment), id)
     }
     return candidates
         .filter { key, payment in
@@ -154,12 +156,21 @@ func unparsedRentSkipsBalanceOnly(_ accounts: [ServiceAccount]) -> Bool {
     }
 }
 
-/// Проверка баланса состоялась, даже если сумму или аренду не разобрать:
-/// иначе каждый BG-запуск снова логинился бы в кабинет.
+/// Неразобранный баланс или аренда не считаются проверкой: иначе метка
+/// уехала бы вперёд, а предупреждение так и не посчиталось.
 func balanceCheckShouldAdvance(parsedBalance: Bool, parsedRent: Bool) -> Bool {
-    _ = parsedBalance
-    _ = parsedRent
-    return true
+    parsedBalance && parsedRent
+}
+
+func moscowTimeZone() -> TimeZone {
+    TimeZone(identifier: "Europe/Moscow") ?? .current
+}
+
+/// Календарь баланса и месяца: сутки кабинета московские, не пояс устройства.
+func moscowCabinetCalendar() -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = moscowTimeZone()
+    return calendar
 }
 
 func mergedSeenPaymentKeys(planned: Set<String>, current: Set<String>, known: [String]) -> Set<String> {
@@ -833,9 +844,9 @@ final class NotificationEngine {
     ) async {
         let scoped = NotificationStateStore(profileId: id)
         let now = Date()
-        // Даты кабинета григорианские: буддийский календарь устройства
-        // сломал бы месяц и диапазон истории.
-        let calendar = CabinetUIState.cabinetCalendar()
+        // Даты кабинета григорианские и московские: пояс устройства сдвинул бы
+        // день баланса и границы месяца.
+        let calendar = moscowCabinetCalendar()
         let parts = calendar.dateComponents([.year, .month, .day], from: now)
         let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
         let millis = Int64(now.timeIntervalSince1970 * 1000)
@@ -882,16 +893,10 @@ final class NotificationEngine {
         if runBalance, let dashboard, let monthPayments {
             let parsedBalance = parseMoney(dashboard.balance.balance) != nil
             let parsedRent = !unparsedRentSkipsBalanceOnly(dashboard.accounts)
-            if dashboard.accounts.isEmpty || !parsedBalance || !parsedRent {
-                // Сумму не проверить, но и «всё списано» утверждать нельзя.
-                // Метку всё равно двигаем: иначе каждый BG-запуск снова логинится.
-                if balanceCheckShouldAdvance(parsedBalance: parsedBalance, parsedRent: parsedRent) {
-                    VidikonLocks.notifications.withLock {
-                        if mayTouchState(profileId: id) {
-                            scoped.lastBalanceCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
-                        }
-                    }
-                }
+            if dashboard.accounts.isEmpty
+                || !balanceCheckShouldAdvance(parsedBalance: parsedBalance, parsedRent: parsedRent) {
+                // Сумму не проверить: метку не двигаем, иначе неразобранный
+                // ответ отложил бы следующую попытку на полный интервал.
             } else {
                 let rents = dashboard.accounts.compactMap { parseMoney($0.rent) }
                 let decision = balanceDecision(
