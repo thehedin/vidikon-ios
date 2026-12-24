@@ -355,9 +355,9 @@ final class ProfileStore {
         // Ноль выживших записало бы пустой main; следующее здоровое чтение
         // приняло бы его за норму и затёрло backup.
         if loaded.state.profiles.isEmpty { return nil }
-        if let raw = currentRawData() {
-            _ = storage.write(account: rescueAccount, data: raw)
-        }
+        // Без сохранённой копии повреждённый blob нельзя затирать выжившими.
+        guard let raw = currentRawData(),
+              storage.write(account: rescueAccount, data: raw) else { return nil }
         guard write(loaded.state, allowDamaged: true, preserveBackup: true) else { return nil }
         return readLoad()
     }
