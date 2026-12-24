@@ -48,6 +48,47 @@ func voluntaryStartDateMillis(_ date: String) -> Int64? {
     return Int64((parsed.timeIntervalSince1970 * 1000).rounded())
 }
 
+/// Григорианский календарь в поясе устройства: дата блокировки не должна
+/// уезжать на сутки из-за UTC-полуночи.
+func cabinetCivilCalendar(_ timeZone: TimeZone = .current) -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = timeZone
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    return calendar
+}
+
+/// dd.MM.yyyy как полночь в поясе календаря, без перевода через UTC.
+func dateFromCabinetDay(_ raw: String, calendar: Calendar = cabinetCivilCalendar()) -> Date? {
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = "dd.MM.yyyy"
+    formatter.isLenient = false
+    return formatter.date(from: raw)
+}
+
+func cabinetDayString(_ date: Date, calendar: Calendar = cabinetCivilCalendar()) -> String {
+    let parts = calendar.dateComponents([.year, .month, .day], from: date)
+    return String(format: "%02d.%02d.%04d", parts.day ?? 1, parts.month ?? 1, parts.year ?? 2000)
+}
+
+/// yyyy-MM-dd как полночь в поясе календаря.
+func dateFromIsoDay(_ raw: String, calendar: Calendar = cabinetCivilCalendar()) -> Date? {
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = calendar.timeZone
+    formatter.dateFormat = "yyyy-MM-dd"
+    formatter.isLenient = false
+    return formatter.date(from: raw)
+}
+
+func isoDayString(_ date: Date, calendar: Calendar = cabinetCivilCalendar()) -> String {
+    let parts = calendar.dateComponents([.year, .month, .day], from: date)
+    return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+}
+
 let voluntaryMinDuration = 7
 let voluntaryMaxDuration = 31
 private let voluntaryDayMillis: Int64 = 86_400_000
