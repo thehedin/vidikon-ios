@@ -327,6 +327,11 @@ func privacyCurtainVisible(sceneActive: Bool, pinEnabled: Bool, corrupted: Bool)
     !sceneActive && (pinEnabled || corrupted)
 }
 
+/// Повторный вход использует снимок пары из read(), а не живые поля сессии.
+func reauthCredentialPair(capturedLogin: String?, capturedPassword: String?) -> (login: String, password: String) {
+    (capturedLogin ?? "", capturedPassword ?? "")
+}
+
 /// Нижний слой прячем от VoiceOver, пока сверху замок, оплата или неактивная сцена.
 func baseUIHiddenFromAccessibility(
     locked: Bool,
@@ -676,6 +681,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 if saved?.activeFor(login) == nil {
                     client.clearSession()
                     client = CabinetClient()
+                    bindSessionGate()
                     let limit = (saved?.profiles.count ?? 0) >= ProfileRules.maxProfiles
                     state.loading = false
                     state.autoLoggingIn = false
@@ -774,6 +780,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         if let saved = backup {
             client.clearSession()
             client = saved.client
+            bindSessionGate()
             let profilesNow = profiles.state()
             state = saved.state
             state.loading = false
@@ -2152,6 +2159,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if profileRemovalClearsSessionBeforeSwitch(removedActive: removedActive) {
                 client.clearSession()
                 client = CabinetClient()
+                bindSessionGate()
                 state.token = nil
                 state.sessionLogin = nil
                 state.sessionPassword = nil
@@ -2193,6 +2201,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
+        bindSessionGate()
         backup = nil
         if wipeClearsNotificationOpenPending() {
             pendingNotification = nil
@@ -2502,6 +2511,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 }
                 client.clearSession()
                 client = next
+                bindSessionGate()
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
@@ -2524,6 +2534,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 }
                 client.clearSession()
                 client = next
+                bindSessionGate()
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved)
             }
@@ -2539,6 +2550,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 backup = nil
             }
             client = next
+            bindSessionGate()
             state.profileBusy = false
             state.loading = false
             state.token = nil
@@ -2613,6 +2625,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         paymentGatewayProfileId = nil
         client.clearSession()
         client = CabinetClient()
+        bindSessionGate()
         backup = nil
         greetingActive = false
         let saved = profiles.state()
@@ -2733,19 +2746,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // сменившиеся login/password другого поколения.
             let login = state.sessionLogin
             let password = state.sessionPassword
+            let credentials = reauthCredentialPair(capturedLogin: login, capturedPassword: password)
+            // Живые клиент и поколение закрывают чужие полёты до повторного входа.
+            await gate.bind(client: self.client, generation: self.generation)
             try await gate.reauthenticate(
                 enteredAt: startedAt,
                 client: active,
                 generation: generation,
-                login: login,
-                password: password
+                login: credentials.login,
+                password: credentials.password
             ) {
                 guard self.generation == generation else {
                     throw CabinetFailure(message: "Сессия восстановлена. Повторите действие.")
                 }
                 let outcome = try await active.login(
-                    login: login ?? "",
-                    password: password ?? ""
+                    login: credentials.login,
+                    password: credentials.password
                 )
                 if case .passwordChangeRequired(let token, let form) = outcome,
                    reauthMayPublishPendingChange(capturedGeneration: generation, currentGeneration: self.generation) {
@@ -2768,7 +2784,15 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private func bump() -> Int {
         generation += 1
         startupEpoch.set(generation)
+        bindSessionGate()
         return generation
+    }
+
+    /// Смена поколения или клиента отменяет чужой повторный вход в SessionGate.
+    private func bindSessionGate() {
+        let current = client
+        let currentGeneration = generation
+        Task { await gate.bind(client: current, generation: currentGeneration) }
     }
 
     /// Эпоха сессии, а не номер операции: новая оплата/тариф не должна
