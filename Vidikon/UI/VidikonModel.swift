@@ -180,6 +180,9 @@ struct CabinetUIState {
     var activeProfile: Profile? { savedProfiles.first { $0.id == activeProfileId } }
     var sessionBusy: Bool {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
+            || tariffListBusy || tariffChangeBusy
+            || marketAlbumsBusy || marketProductsBusy
+            || paymentGatewayUrl != nil
     }
 
     /// Григорианский календарь в поясе устройства: даты кабинета не должны
@@ -281,19 +284,30 @@ func notificationDeepLinkIsReady(
     pendingToken: String?,
     profilesLoaded: Bool,
     sessionBusy: Bool,
-    autoLoggingIn: Bool
+    autoLoggingIn: Bool,
+    paymentGatewayOpen: Bool = false
 ) -> Bool {
     !locked
         && pendingToken == nil
         && profilesLoaded
         && !sessionBusy
         && !autoLoggingIn
+        && !paymentGatewayOpen
 }
 
 /// После таймаута вкладку и абонента меняем только если deep-link
 /// реально готов и замок не закрывает кабинет.
-func notificationDeepLinkMayApply(ready: Bool, locked: Bool) -> Bool {
-    ready && !locked
+func notificationDeepLinkMayApply(
+    ready: Bool,
+    locked: Bool,
+    paymentGatewayOpen: Bool = false
+) -> Bool {
+    ready && !locked && !paymentGatewayOpen
+}
+
+/// Пока открыт шлюз, deep-link не меняет вкладку кабинета под окном оплаты.
+func notificationTabMayApply(paymentGatewayOpen: Bool) -> Bool {
+    !paymentGatewayOpen
 }
 
 /// Закрытие шлюза без прогресса гасит заявку только того абонента,
@@ -379,6 +393,11 @@ func sessionWorkMayPublish(
 
 /// Пока открыт шлюз оплаты, deep-link не переключает абонента сразу.
 func profileSwitchMayStartNow(paymentGatewayOpen: Bool) -> Bool {
+    !paymentGatewayOpen
+}
+
+/// startProfile не входит в другого абонента, пока открыто окно оплаты.
+func startProfileMayRun(paymentGatewayOpen: Bool) -> Bool {
     !paymentGatewayOpen
 }
 
@@ -2029,7 +2048,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     func switchProfileForNotification(id: String) -> Bool {
         // Пока открыт шлюз, попытку deep-link не считаем: иначе лимит
         // кончится раньше, чем закроется окно оплаты.
-        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil)
+            || !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
             deferredProfileSwitch = (id, true)
             return false
         }
@@ -2335,6 +2355,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Тихий автологин из уведомления. loseSession сбрасывает флаг попытки,
     /// поэтому временная потеря сессии не «съедает» deep-link.
     func loginForNotification() {
+        guard notificationTabMayApply(paymentGatewayOpen: state.paymentGatewayUrl != nil) else { return }
         guard !state.profilesDamaged else { return }
         guard NotificationLoginPolicy.shouldStart(
             token: state.token,
@@ -2353,6 +2374,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     func applyNotificationTab(_ tab: HomeTab) {
+        guard notificationTabMayApply(paymentGatewayOpen: state.paymentGatewayUrl != nil) else { return }
         subScreen = nil
         self.tab = tab
     }
@@ -2429,6 +2451,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     private func startProfile(_ target: Profile, adding: Bool, silent: Bool = false) async {
+        // Окно оплаты ещё открыто: вход другого абонента унёс бы заявку и итог.
+        if !startProfileMayRun(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+            state.profileBusy = false
+            return
+        }
         let previous = state.token == nil ? nil : SessionBackup(client: client, state: state)
         let next = CabinetClient()
         let generation = bump()
