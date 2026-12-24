@@ -159,6 +159,7 @@ struct VidikonRoot: View {
                 )
                 .accessibilityHidden(paymentGatewayAccessibilityHidden)
                 .allowsHitTesting(!paymentGatewayAccessibilityHidden)
+                .accessibilityAddTraits(.isModal)
                 .accessibilityViewIsModal(true)
             }
             // Итог оплаты: крупный статус и свежий баланс при зачислении.
@@ -168,13 +169,16 @@ struct VidikonRoot: View {
                 }
                 .accessibilityHidden(paymentResultAccessibilityHidden)
                 .allowsHitTesting(!paymentResultAccessibilityHidden)
+                .accessibilityAddTraits(.isModal)
                 .accessibilityViewIsModal(true)
             }
             if model.security.corrupted {
                 CorruptedProtectionView()
+                    .accessibilityAddTraits(.isModal)
                     .accessibilityViewIsModal(true)
             } else if lock.isLocked {
                 LockScreen()
+                    .accessibilityAddTraits(.isModal)
                     .accessibilityViewIsModal(true)
             }
         }
@@ -853,6 +857,50 @@ extension String {
     var nilIfBlank: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// SwiftUI не объявляет UIKit `accessibilityViewIsModal`: ставим флаг на
+/// ближайший UIView оверлея, чтобы VoiceOver не уходил на соседний слой.
+extension View {
+    func accessibilityViewIsModal(_ modal: Bool) -> some View {
+        background(AccessibilityViewIsModalBridge(isModal: modal))
+    }
+}
+
+private struct AccessibilityViewIsModalBridge: UIViewRepresentable {
+    var isModal: Bool
+
+    func makeUIView(context: Context) -> AccessibilityModalAnchorView {
+        let view = AccessibilityModalAnchorView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isModal = isModal
+        return view
+    }
+
+    func updateUIView(_ uiView: AccessibilityModalAnchorView, context: Context) {
+        uiView.isModal = isModal
+        uiView.applyModalFlag()
+    }
+}
+
+private final class AccessibilityModalAnchorView: UIView {
+    var isModal = false
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        applyModalFlag()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        applyModalFlag()
+    }
+
+    func applyModalFlag() {
+        accessibilityViewIsModal = isModal
+        superview?.accessibilityViewIsModal = isModal
     }
 }
 
