@@ -292,6 +292,56 @@ func reauthMayPublishPendingChange(capturedGeneration: Int, currentGeneration: I
     capturedGeneration == currentGeneration
 }
 
+/// Чувствительную операцию не стартуем, пока меняется абонент или идёт вход.
+func sensitiveSessionWorkMayStart(profileBusy: Bool, loading: Bool) -> Bool {
+    !profileBusy && !loading
+}
+
+/// Публикация только в том же поколении и той же эпохе сессии.
+func sessionWorkMayPublish(
+    capturedGeneration: Int,
+    currentGeneration: Int,
+    capturedEpoch: Int,
+    currentEpoch: Int,
+    cancelled: Bool
+) -> Bool {
+    capturedGeneration == currentGeneration
+        && sessionOpStillCurrent(captured: capturedEpoch, current: currentEpoch, cancelled: cancelled)
+}
+
+/// Пока открыт шлюз оплаты, deep-link не переключает абонента сразу.
+func profileSwitchMayStartNow(paymentGatewayOpen: Bool) -> Bool {
+    !paymentGatewayOpen
+}
+
+/// Возврат в приложение не проверяет зачисление, пока меняется абонент.
+func appResumeMayCheckCredit(profileBusy: Bool, notificationOpenPending: Bool, paymentGatewayOpen: Bool) -> Bool {
+    !profileBusy && !notificationOpenPending && !paymentGatewayOpen
+}
+
+/// detached loadStartup не пишет Keychain после смены поколения или wipe.
+func startupMayWriteKeychain(capturedGeneration: Int, currentGeneration: Int, wipePending: Bool) -> Bool {
+    capturedGeneration == currentGeneration && !wipePending
+}
+
+/// Поколение старта видно из detached-задачи без гонки с MainActor.
+final class StartupEpoch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func get() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ value: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.value = value
+    }
+}
+
 /// Повтор тихого переключения абонента из deep-link: общий потолок и пауза
 /// на профиль, чтобы перезапуск `.task(id:)` не крутил вход бесконечно.
 enum NotificationSwitchPolicy {
@@ -384,7 +434,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var connectTask: Task<Void, Never>?
     private var connectGeneration = 0
     private var generation = 0
+    private let startupEpoch = StartupEpoch()
     private var opEpoch = 0
+    /// Deep-link или смена абонента, отложенные пока открыт шлюз оплаты.
+    private var deferredProfileSwitch: (id: String, silent: Bool)?
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
     private var initialized = false
@@ -410,8 +463,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         guard !initialized else { return }
         initialized = true
         let generation = self.generation
+        let epoch = startupEpoch
         Task {
-            let startup = await Task.detached { VidikonModel.loadStartup() }.value
+            let startup = await Task.detached {
+                VidikonModel.loadStartup(capturedGeneration: generation, epoch: epoch)
+            }.value
             // Пока читалось хранилище, мог пройти полный выход: старое
             // состояние не должно вернуть удалённые профили и автовход.
             guard self.generation == generation else { return }
@@ -725,6 +781,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     func loadAll() {
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: false) { return }
         startNews()
         let from = state.periodFrom
         let to = state.periodTo
@@ -808,6 +865,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     func openPayment(suggested: String?) {
         if state.paymentBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: state.loading) { return }
         state.paymentSuggestedSum = suggested
         state.paymentMessage = nil
         state.paymentMessageSuccess = false
@@ -835,6 +893,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     func openPromised() {
         if state.paymentBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: state.loading) { return }
         state.paymentMessage = nil
         state.paymentMessageSuccess = false
         state.paymentBusy = true
@@ -871,6 +930,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     func submitPayment(sum: String, email: String) {
         if state.paymentBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: state.loading) { return }
         state.paymentBusy = true
         state.paymentMessage = nil
         state.paymentMessageSuccess = false
@@ -932,13 +992,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
      */
     func paymentWindowClosed(progressed: Bool) {
         state.paymentGatewayUrl = nil
-        guard progressed else {
-            // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
-            // не показываем «Ожидание зачисления...» при следующем возвращении.
-            clearPendingPayment()
-            return
+        let deferred = deferredProfileSwitch
+        deferredProfileSwitch = nil
+        // Пока меняется абонент, закрытие шлюза не должно чистить чужую
+        // заявку и публиковать итог прошлого кабинета.
+        if !state.profileBusy {
+            if progressed {
+                checkPendingCredit()
+            } else {
+                // Пользователь ушёл со стартовой страницы шлюза, не начав оплату:
+                // не показываем «Ожидание зачисления...» при следующем возвращении.
+                clearPendingPayment()
+            }
         }
-        checkPendingCredit()
+        if let deferred {
+            _ = switchProfile(id: deferred.id, silent: deferred.silent)
+        }
     }
 
     /** Итоговый экран закрыт — возвращаемся на вкладку «Баланс». */
@@ -957,9 +1026,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // Тап по уведомлению: сначала восстанавливаем сессию и открываем
         // запрошенную вкладку — проверка заявки на оплату может вызвать
         // потерю сессии и перезаписать навигацию.
-        if notificationOpenPending { return }
-        // Окно оплаты открыто: проверку выполнит его закрытие.
-        if state.paymentGatewayUrl != nil { return }
+        // Пока меняется абонент, проверка зачисления смотрела бы чужой кабинет.
+        guard appResumeMayCheckCredit(
+            profileBusy: state.profileBusy,
+            notificationOpenPending: notificationOpenPending,
+            paymentGatewayOpen: state.paymentGatewayUrl != nil
+        ) else { return }
         // Экран результата уже опрашивает зачисление сам.
         if resultPollJob != nil { return }
         if resultDismissed {
@@ -977,6 +1049,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private func checkPendingCredit() {
         // Без активной сессии проверять нечем: холодный старт сначала логинится.
         guard state.token != nil else { return }
+        guard sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: false) else { return }
         let profileId = state.activeProfileId ?? legacyProfileId
         let store = NotificationStateStore(profileId: profileId)
         let startedAt = store.pendingPaymentStartedAt
@@ -1831,6 +1904,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     @discardableResult
     func switchProfile(id: String, silent: Bool = false) -> Bool {
         if state.profileBusy { return false }
+        // Шлюз оплаты ещё открыт: переключение после закрытия окна,
+        // иначе итог и заявка уйдут другому абоненту.
+        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+            deferredProfileSwitch = (id, silent)
+            return false
+        }
         if state.sessionBusy {
             if !silent { state.profileMessage = "Дождитесь завершения текущей операции" }
             return false
@@ -1863,6 +1942,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     /// Тихое переключение из уведомления: считает попытки на модели, а не в `.task`.
     @discardableResult
     func switchProfileForNotification(id: String) -> Bool {
+        // Пока открыт шлюз, попытку deep-link не считаем: иначе лимит
+        // кончится раньше, чем закроется окно оплаты.
+        if !profileSwitchMayStartNow(paymentGatewayOpen: state.paymentGatewayUrl != nil) {
+            deferredProfileSwitch = (id, true)
+            return false
+        }
         guard NotificationSwitchPolicy.canAttempt(attempts: notificationSwitchAttempts) else { return false }
         if NotificationSwitchPolicy.cooldownActive(lastAttempt: silentSwitchAt[id], now: Date()) {
             return false
@@ -1987,6 +2072,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // проверка поколения успеет записать профиль поверх wipe.
         bump()
         invalidateOps()
+        deferredProfileSwitch = nil
         let outcome = WipeService().wipe()
         vkTask?.cancel()
         if wipeClearsNewsTask() { vkTask = nil }
@@ -2274,6 +2360,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         guard self.generation == generation else { return }
         switch result {
         case .success:
+            // Пока ждали вход, могла стартовать операция со старым client:
+            // её публикацию отсекаем новой эпохой до смены абонента.
+            invalidateOps()
             if adding {
                 let saved = saveProfile(login: target.login, password: target.password, activate: true)
                 if saved?.activeFor(target.login) == nil {
@@ -2397,6 +2486,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // до рестарта приложения.
         vkTask = nil
         invalidateOps()
+        deferredProfileSwitch = nil
         resultPollJob?.cancel()
         resultPollJob = nil
         client.clearSession()
@@ -2548,6 +2638,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     @discardableResult
     private func bump() -> Int {
         generation += 1
+        startupEpoch.set(generation)
         return generation
     }
 
@@ -2597,12 +2688,26 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         var wipeRecovered: Bool
     }
 
-    private nonisolated static func loadStartup() -> Startup {
+    private nonisolated static func loadStartup(capturedGeneration: Int, epoch: StartupEpoch) -> Startup {
+        func mayWrite() -> Bool {
+            startupMayWriteKeychain(
+                capturedGeneration: capturedGeneration,
+                currentGeneration: epoch.get(),
+                wipePending: WipeState.isPending()
+            )
+        }
         if WipeState.isPending() {
+            // Пока читали старт, мог начаться новый wipe или смениться поколение:
+            // повторно не пишем Keychain и не поднимаем старые профили.
+            guard epoch.get() == capturedGeneration else {
+                return Startup(profiles: ProfileStore().load() ?? ProfileStore.unreadableLoad(), wipeRecovered: false)
+            }
             let done = WipeService().recoverIfNeeded()
             if !done { return Startup(profiles: nil, wipeRecovered: false) }
             let store = ProfileStore()
-            _ = LegacyCredentialStore().load().map { store.migrateLegacy(login: $0.0, password: $0.1) }
+            if mayWrite() {
+                _ = LegacyCredentialStore().load().map { store.migrateLegacy(login: $0.0, password: $0.1) }
+            }
             return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: true)
         }
         let store = ProfileStore()
@@ -2610,7 +2715,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // Пока пользователь не решил, легаси не мигрируем поверх повреждения.
             return Startup(profiles: loaded, wipeRecovered: false)
         }
-        if let legacy = LegacyCredentialStore().load() {
+        if mayWrite(), let legacy = LegacyCredentialStore().load() {
             if let snapshot = store.state(), !snapshot.profiles.isEmpty {
                 // Профили уже есть — легаси-пара больше не нужна.
                 _ = LegacyCredentialStore().clear()
