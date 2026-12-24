@@ -12,7 +12,9 @@ final class SupportHostTests: XCTestCase {
         let again = host.ensure(profileKey: "p1")
         XCTAssertTrue(first === again)
         let afterSwitch = host.ensure(profileKey: "p2")
-        XCTAssertTrue(afterSwitch === first)
+        XCTAssertFalse(afterSwitch === first)
+        XCTAssertFalse(host.canGoBack)
+        XCTAssertEqual(host.loadedProfileKeyForTest(), "p2")
     }
 
     /// Выход из кабинета освобождает WebView: следующий показ — новая сессия
