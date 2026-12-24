@@ -340,7 +340,7 @@ final class ProfileStore {
     func saveRescueCopy() -> Bool {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        guard let raw = rescueSource() else { return false }
+        guard canMutate(), let raw = rescueSource() else { return false }
         return storage.write(account: rescueAccount, data: raw)
     }
 
@@ -373,8 +373,11 @@ final class ProfileStore {
             guard backupBlobIsValid(data) else { return rollbackToRescueLocked() }
             guard storage.write(account: account, data: data) else { return nil }
             return readLoad()
-        case .missing, .failed:
+        case .missing:
             return rollbackToRescueLocked()
+        case .failed:
+            // Сбой чтения ≠ отсутствие копии: rescue не подменяем наугад.
+            return nil
         }
     }
 
@@ -392,7 +395,9 @@ final class ProfileStore {
             guard backupBlobIsValid(data) else { return nil }
             guard storage.write(account: account, data: data) else { return nil }
             return readLoad()
-        case .missing, .failed:
+        case .missing:
+            return nil
+        case .failed:
             return nil
         }
     }
@@ -413,7 +418,7 @@ final class ProfileStore {
                 state: decoded.state,
                 damaged: false,
                 unknownVersion: false,
-                canRollback: backupAvailable() || rescueAvailable()
+                canRollback: backupHealthy() || rescueHealthy()
             )
         case .missing:
             // Нет основного blob, но есть копия: это не первый запуск.
@@ -437,7 +442,7 @@ final class ProfileStore {
             state: surviving,
             damaged: true,
             unknownVersion: unknownVersion,
-            canRollback: backupAvailable() || rescueAvailable()
+            canRollback: backupHealthy() || rescueHealthy()
         )
     }
 
@@ -453,6 +458,17 @@ final class ProfileStore {
             return true
         }
         return false
+    }
+
+    /// Откат имеет смысл только если копия читается и проходит ProfileCodec.inspect.
+    private func backupHealthy() -> Bool {
+        guard case .found(let data) = storage.readDetailed(account: backupAccount) else { return false }
+        return backupBlobIsValid(data)
+    }
+
+    private func rescueHealthy() -> Bool {
+        guard case .found(let data) = storage.readDetailed(account: rescueAccount) else { return false }
+        return backupBlobIsValid(data)
     }
 
     private func currentRawData() -> Data? {
