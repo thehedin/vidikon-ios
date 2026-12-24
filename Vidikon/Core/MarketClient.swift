@@ -25,7 +25,12 @@ struct MarketProduct: Equatable {
 /// что выложено в маркете, то и видит приложение. Порт Android-версии
 /// (MarketClient.kt): те же адреса, заголовки и разбор ответов.
 final class MarketClient {
-    private let http = LimitedHTTP(requestTimeout: 30, resourceTimeout: 45, followsRedirects: true)
+    private let http = LimitedHTTP(
+        requestTimeout: 30,
+        resourceTimeout: 45,
+        followsRedirects: true,
+        allowRedirect: isSecureHTTPSURL
+    )
 
     deinit {
         http.shutdown()
@@ -76,10 +81,16 @@ final class MarketClient {
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
             }
-            // Пагинацию считаем по сырым items: один битый элемент не должен
-            // обрезать каталог, даже если разобранных записей стало меньше pageSize.
-            if !marketPageHasMore(rawCount: rawItemCount(body), pageSize: Self.pageSize) { break }
-            offset += Self.pageSize
+            // Пагинацию считаем по сырым items и response.count: один битый
+            // элемент не должен обрезать каталог.
+            let rawCount = rawItemCount(body)
+            if !marketPageHasMore(
+                rawCount: rawCount,
+                totalCount: rawResponseCount(body),
+                offset: offset,
+                pageSize: Self.pageSize
+            ) { break }
+            offset += rawCount
         }
         return result
     }
@@ -102,8 +113,14 @@ final class MarketClient {
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
             }
-            if !marketPageHasMore(rawCount: rawItemCount(body), pageSize: Self.pageSize) { break }
-            offset += Self.pageSize
+            let rawCount = rawItemCount(body)
+            if !marketPageHasMore(
+                rawCount: rawCount,
+                totalCount: rawResponseCount(body),
+                offset: offset,
+                pageSize: Self.pageSize
+            ) { break }
+            offset += rawCount
         }
         return result
     }
@@ -144,6 +161,9 @@ final class MarketClient {
         guard (200..<300).contains(response.http.statusCode) else {
             throw CabinetFailure(message: "Каталог услуг недоступен")
         }
+        guard isSecureHTTPSURL(response.url) else {
+            throw CabinetFailure(message: "Каталог услуг недоступен")
+        }
         return decodeBody(response.data, response: response.http)
     }
 
@@ -173,6 +193,9 @@ final class MarketClient {
         // Ошибку сервера нельзя выдавать за пустой каталог: иначе экран
         // покажет «ничего нет» вместо причины.
         guard (200..<300).contains(response.http.statusCode) else {
+            throw CabinetFailure(message: "Каталог услуг временно недоступен")
+        }
+        guard isSecureHTTPSURL(response.url) else {
             throw CabinetFailure(message: "Каталог услуг временно недоступен")
         }
         return decodeBody(response.data, response: response.http)
@@ -287,11 +310,33 @@ final class MarketClient {
     func rawItemCount(_ body: String) -> Int {
         responseItems(body)?.count ?? 0
     }
+
+    /// response.count из ответа VK; нет поля — nil, тогда смотрим только items.
+    func rawResponseCount(_ body: String) -> Int? {
+        marketResponseCount(body)
+    }
 }
 
-/// Следующая страница нужна, пока VK отдал полную пачку сырых items.
-func marketPageHasMore(rawCount: Int, pageSize: Int) -> Bool {
-    rawCount >= pageSize
+func marketResponseCount(_ body: String) -> Int? {
+    guard let data = body.data(using: .utf8),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let response = root["response"] as? [String: Any]
+    else { return nil }
+    if let count = response["count"] as? Int { return count }
+    if let number = response["count"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+        return number.intValue
+    }
+    return nil
+}
+
+/// Следующая страница нужна, пока не добрали response.count; без count —
+/// пока VK отдал полную пачку сырых items.
+func marketPageHasMore(rawCount: Int, totalCount: Int? = nil, offset: Int = 0, pageSize: Int) -> Bool {
+    if rawCount <= 0 { return false }
+    if let totalCount {
+        return offset + rawCount < totalCount
+    }
+    return rawCount >= pageSize
 }
 
 // --- Хелперы разбора JSON (небросающие, как в остальном проекте) ---
