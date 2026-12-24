@@ -244,6 +244,16 @@ func profileRemovalClearsSessionBeforeSwitch(removedActive: Bool) -> Bool {
 
 func profileSwitchRequiresSetActive(_ saved: Bool) -> Bool { saved }
 
+/// Активного абонента в хранилище меняем только после подтверждённого входа.
+func profileSwitchMaySetActive(loginConfirmed: Bool) -> Bool { loginConfirmed }
+
+/// После отмены смены пароля activeId берём из хранилища только если он
+/// совпадает с восстановленной сессией.
+func skipPasswordChangeMayAssignActiveId(saved: ProfileState, restoredLogin: String?) -> Bool {
+    guard let restoredLogin, !restoredLogin.isEmpty else { return false }
+    return sessionProfileMatchesLogin(saved, login: restoredLogin)
+}
+
 func emptyMarketCatalogMessage(isEmpty: Bool) -> String? {
     isEmpty ? "В каталоге пока нет тарифов" : nil
 }
@@ -276,6 +286,8 @@ func wipeClearsNewsTask() -> Bool { true }
 func wipeClearsNotificationOpenPending() -> Bool { true }
 
 func wipeClearsConnectTask() -> Bool { true }
+
+func wipeClearsStartupTask() -> Bool { true }
 
 /// Deep-link готов только при снятом замке и свободной сессии.
 /// Истечение ожидания само по себе готовностью не считается.
@@ -450,6 +462,9 @@ enum NotificationSwitchPolicy {
     }
 }
 
+/// Лимит тихих переключений тратим только если switchProfile реально стартовал.
+func notificationSwitchCountsAttempt(switchStarted: Bool) -> Bool { switchStarted }
+
 /// Можно ли тихо войти по сохранённому профилю для тапа по уведомлению.
 enum NotificationLoginPolicy {
     /// Общий потолок тихих попыток на один тап: счётчик живёт в модели
@@ -535,6 +550,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     private var paymentGatewayProfileId: String?
     private var backup: SessionBackup?
     private var vkTask: Task<Void, Never>?
+    /// Холодный старт: wipe отменяет задачу, иначе migrateLegacy успеет записать пару.
+    private var startupTask: Task<Void, Never>?
     private var initialized = false
     /// Задачи оплаты/тарифа/проверки зачисления: wipe, смена абонента и
     /// потеря сессии отменяют их, а не только поднимают opEpoch.
@@ -559,12 +576,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         initialized = true
         let generation = self.generation
         let epoch = startupEpoch
-        Task {
+        startupTask = Task {
             let startup = await Task.detached {
                 VidikonModel.loadStartup(capturedGeneration: generation, epoch: epoch)
             }.value
             // Пока читалось хранилище, мог пройти полный выход: старое
             // состояние не должно вернуть удалённые профили и автовход.
+            guard !Task.isCancelled else { return }
             guard self.generation == generation else { return }
             security = PinStore().settings()
             guard let saved = startup.profiles else {
@@ -792,7 +810,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.message = "Вход в профиль отменён: требуется смена пароля"
             if let profilesNow {
                 state.savedProfiles = profilesNow.profiles
-                state.activeProfileId = profilesNow.activeId
+                // Иначе чужой activeId из хранилища перекроет восстановленную сессию.
+                if skipPasswordChangeMayAssignActiveId(
+                    saved: profilesNow,
+                    restoredLogin: saved.state.sessionLogin
+                ) {
+                    state.activeProfileId = profilesNow.activeId
+                }
             }
             backup = nil
             bump()
@@ -2064,8 +2088,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         if NotificationSwitchPolicy.cooldownActive(lastAttempt: silentSwitchAt[id], now: Date()) {
             return false
         }
-        notificationSwitchAttempts += 1
-        return switchProfile(id: id, silent: true)
+        let started = switchProfile(id: id, silent: true)
+        if notificationSwitchCountsAttempt(switchStarted: started) {
+            notificationSwitchAttempts += 1
+        }
+        return started
     }
 
     func notificationSwitchAttemptsExhausted() -> Bool {
@@ -2186,6 +2213,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         bump()
         invalidateOps()
         deferredProfileSwitch = nil
+        if wipeClearsStartupTask() {
+            startupTask?.cancel()
+            startupTask = nil
+        }
         let outcome = WipeService().wipe()
         vkTask?.cancel()
         if wipeClearsNewsTask() { vkTask = nil }
@@ -2515,7 +2546,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 backup = nil
                 applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
-                guard profileSwitchRequiresSetActive(profiles.setActive(id: target.id)) else {
+                guard profileSwitchMaySetActive(loginConfirmed: true),
+                      profileSwitchRequiresSetActive(profiles.setActive(id: target.id)) else {
                     next.clearSession()
                     state.profileBusy = false
                     state.profileMessage = silent ? nil : "Не удалось переключить профиль"
@@ -2541,7 +2573,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             state.profileBusy = false
             loadAll()
         case .passwordChangeRequired(let token, let form):
-            _ = saveProfile(login: target.login, password: target.password, activate: previous == nil)
+            // Вход ещё не подтверждён: пароль можно обновить, activeId оставляем прежним.
+            let previousActiveId = previous?.state.activeProfileId ?? profiles.state()?.activeId
+            _ = saveProfile(
+                login: target.login,
+                password: target.password,
+                activate: profileSwitchMaySetActive(loginConfirmed: false)
+            )
+            restoreActiveProfileId(previousActiveId)
             if let previous {
                 backup?.client.clearSession()
                 backup = previous
@@ -2566,8 +2605,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             }
         case .failure(let message, _):
             next.clearSession()
+            restoreActiveProfileId(previous?.state.activeProfileId ?? state.activeProfileId)
             state.profileBusy = false
             state.profileMessage = silent ? nil : message
+        }
+    }
+
+    /// Если смена абонента не подтвердилась, возвращаем прежний activeId в хранилище и UI.
+    private func restoreActiveProfileId(_ previousActiveId: String?) {
+        if let previousActiveId {
+            _ = profiles.setActive(id: previousActiveId)
+        }
+        if let saved = profiles.state() {
+            state.savedProfiles = saved.profiles
+            state.activeProfileId = saved.activeId ?? previousActiveId
+        } else {
+            state.activeProfileId = previousActiveId
         }
     }
 
@@ -2842,11 +2895,22 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     private nonisolated static func loadStartup(capturedGeneration: Int, epoch: StartupEpoch) -> Startup {
+        // Поколение Keychain фиксируем на старте: свежий snapshot после wipe
+        // снова совпал бы с текущим и записал бы уже стёртую легаси-пару.
+        let capturedMutationEpoch = ProfileMutationEpoch.snapshot()
         func mayWrite() -> Bool {
             startupMayWriteKeychain(
                 capturedGeneration: capturedGeneration,
                 currentGeneration: epoch.get(),
                 wipePending: WipeState.isPending()
+            )
+        }
+        func migrateLegacyIfAllowed(store: ProfileStore, login: String, password: String) -> Profile? {
+            guard mayWrite() else { return nil }
+            return store.migrateLegacy(
+                login: login,
+                password: password,
+                capturedGeneration: capturedMutationEpoch
             )
         }
         if WipeState.isPending() {
@@ -2859,9 +2923,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if !done { return Startup(profiles: nil, wipeRecovered: false) }
             let store = ProfileStore()
             if mayWrite() {
-                let captured = ProfileMutationEpoch.snapshot()
                 _ = LegacyCredentialStore().load().map {
-                    store.migrateLegacy(login: $0.0, password: $0.1, capturedGeneration: captured)
+                    migrateLegacyIfAllowed(store: store, login: $0.0, password: $0.1)
                 }
             }
             return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: true)
@@ -2877,10 +2940,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 _ = LegacyCredentialStore().clear()
             } else if store.state() == nil {
                 // Сбой чтения: легаси не стираем и не мигрируем поверх неизвестного blob.
-            } else if store.migrateLegacy(
+            } else if migrateLegacyIfAllowed(
+                store: store,
                 login: legacy.0,
-                password: legacy.1,
-                capturedGeneration: ProfileMutationEpoch.snapshot()
+                password: legacy.1
             ) != nil {
                 // Миграция реально сохранилась — легаси можно стереть.
                 _ = LegacyCredentialStore().clear()
