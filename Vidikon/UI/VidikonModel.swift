@@ -460,6 +460,9 @@ enum NotificationSwitchPolicy {
     }
 }
 
+/// Лимит тихих переключений тратим только если switchProfile реально стартовал.
+func notificationSwitchCountsAttempt(switchStarted: Bool) -> Bool { switchStarted }
+
 /// Можно ли тихо войти по сохранённому профилю для тапа по уведомлению.
 enum NotificationLoginPolicy {
     /// Общий потолок тихих попыток на один тап: счётчик живёт в модели
@@ -2080,8 +2083,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         if NotificationSwitchPolicy.cooldownActive(lastAttempt: silentSwitchAt[id], now: Date()) {
             return false
         }
-        notificationSwitchAttempts += 1
-        return switchProfile(id: id, silent: true)
+        let started = switchProfile(id: id, silent: true)
+        if notificationSwitchCountsAttempt(switchStarted: started) {
+            notificationSwitchAttempts += 1
+        }
+        return started
     }
 
     func notificationSwitchAttemptsExhausted() -> Bool {
