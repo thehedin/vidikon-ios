@@ -1,4 +1,3 @@
-import UIKit
 import UserNotifications
 
 /// Делегат уведомлений: баннер в foreground и deep-link (вкладка + абонент)

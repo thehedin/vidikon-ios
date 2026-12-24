@@ -1,7 +1,6 @@
 import LocalAuthentication
 import SwiftUI
 import UIKit
-import UserNotifications
 
 struct PaymentFormView: View {
     @EnvironmentObject private var model: VidikonModel
