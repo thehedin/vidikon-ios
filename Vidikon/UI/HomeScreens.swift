@@ -277,8 +277,8 @@ struct HomeView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Spacer()
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 8)
                 }
                 logoutButton
             }
