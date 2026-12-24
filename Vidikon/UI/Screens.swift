@@ -42,7 +42,21 @@ struct VidikonRoot: View {
             model.state.sessionBusy ? "1" : "0",
             model.state.token ?? "",
             lock.isLocked ? "1" : "0",
+            model.state.autoLoggingIn ? "1" : "0",
+            model.state.pendingToken ?? "",
+            model.state.profilesLoaded ? "1" : "0",
         ].joined(separator: "|")
+    }
+
+    /// Текущая готовность deep-link: таймаут ожидания её не подменяет.
+    private var notificationDeepLinkReadyNow: Bool {
+        notificationDeepLinkIsReady(
+            locked: lock.isLocked,
+            pendingToken: model.state.pendingToken,
+            profilesLoaded: model.state.profilesLoaded,
+            sessionBusy: model.state.sessionBusy,
+            autoLoggingIn: model.state.autoLoggingIn
+        )
     }
 
     /// Замок или экран повреждённой защиты закрывают кабинет: нижний слой
@@ -131,21 +145,23 @@ struct VidikonRoot: View {
             // применять вкладку нельзя — можно попасть в чужую сессию.
             let deadline = Date().addingTimeInterval(60)
             while !Task.isCancelled, Date() < deadline {
-                let ready = !lock.isLocked
-                    && model.state.pendingToken == nil
-                    && model.state.profilesLoaded
-                    && !model.state.sessionBusy
-                    && !model.state.autoLoggingIn
-                if ready { break }
+                if notificationDeepLinkReadyNow { break }
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
             guard !Task.isCancelled else { return }
+            // Таймаут не делает deep-link готовым: под замком кабинет
+            // не переключаем и вкладку не применяем, запрос не съедаем.
+            guard notificationDeepLinkMayApply(
+                ready: notificationDeepLinkReadyNow,
+                locked: lock.isLocked
+            ) else { return }
             // При тихом холодном старте сессии ещё может не быть:
             // поднимаем её без показа экрана входа и ошибок.
             if model.state.token == nil {
                 model.loginForNotification()
                 let loginDeadline = Date().addingTimeInterval(60)
                 while !Task.isCancelled, Date() < loginDeadline {
+                    if lock.isLocked { break }
                     if model.state.token != nil { break }
                     // Требуется смена пароля — без inplace-входа вкладку не применить.
                     if model.state.pendingToken != nil {
@@ -158,6 +174,10 @@ struct VidikonRoot: View {
                 }
             }
             guard !Task.isCancelled else { return }
+            guard notificationDeepLinkMayApply(
+                ready: notificationDeepLinkReadyNow,
+                locked: lock.isLocked
+            ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
                model.state.activeProfileId != profileId {
@@ -166,6 +186,7 @@ struct VidikonRoot: View {
                 // Счётчик живёт в модели: смена profileBusy перезапускает task.
                 let switchDeadline = Date().addingTimeInterval(15)
                 while !Task.isCancelled, Date() < switchDeadline {
+                    if lock.isLocked { break }
                     if model.state.activeProfileId == profileId { break }
                     if model.state.pendingToken != nil { break }
                     if model.notificationSwitchAttemptsExhausted() { break }
@@ -179,6 +200,10 @@ struct VidikonRoot: View {
                 }
             }
             guard !Task.isCancelled else { return }
+            guard notificationDeepLinkMayApply(
+                ready: notificationDeepLinkReadyNow,
+                locked: lock.isLocked
+            ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
                model.state.activeProfileId != profileId {
