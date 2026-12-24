@@ -17,6 +17,10 @@ struct VidikonApp: App {
         )
     }
 
+    private var rootAccessibilityHidden: Bool {
+        rootHiddenFromAccessibility(sceneActive: scenePhase == .active)
+    }
+
     init() {
         if WipeState.isPending() {
             _ = WipeService().recoverIfNeeded()
@@ -52,11 +56,11 @@ struct VidikonApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                // Пока виден занавес, кабинет и замок под ним не должны
+                // Пока сцена неактивна, кабинет и замок под занавесом не должны
                 // попадать в VoiceOver и принимать касания.
                 VidikonRoot()
-                    .accessibilityHidden(curtainVisible)
-                    .allowsHitTesting(!curtainVisible)
+                    .accessibilityHidden(rootAccessibilityHidden)
+                    .allowsHitTesting(!rootAccessibilityHidden)
                 // Снимок в переключателе приложений не должен показывать кабинет:
                 // на .inactive достаточно занавеса, замок по-прежнему на фоне.
                 if curtainVisible {
@@ -72,6 +76,7 @@ struct VidikonApp: App {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Видикон")
                         .accessibilityAddTraits(.isModal)
+                        .accessibilityViewIsModal(true)
                 }
             }
             .preferredColorScheme(.light)
