@@ -8,6 +8,34 @@ enum VidikonLocks {
     static let schedule = NSLock()
 }
 
+/// Поколение записей профилей. Меняется только под `VidikonLocks.profiles`.
+enum ProfileMutationEpoch {
+    private static var value = 0
+
+    static func currentLocked() -> Int { value }
+
+    static func bumpLocked() {
+        value += 1
+    }
+
+    static func snapshot() -> Int {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        return value
+    }
+
+    static func bumpUnderProfilesLock() {
+        VidikonLocks.profiles.lock()
+        defer { VidikonLocks.profiles.unlock() }
+        bumpLocked()
+    }
+}
+
+/// Легаси-миграцию пишем только если wipe не начинался и не закончился.
+func legacyMigrationMayWrite(wipePending: Bool, capturedGeneration: Int, currentGeneration: Int) -> Bool {
+    !wipePending && capturedGeneration == currentGeneration
+}
+
 enum KeychainStore {
     static func write(service: String, account: String, data: Data) -> Bool {
         let query: [String: Any] = baseQuery(service: service, account: account)
@@ -289,12 +317,19 @@ final class ProfileStore {
         return ok
     }
 
-    func migrateLegacy(login: String?, password: String?) -> Profile? {
+    func migrateLegacy(login: String?, password: String?, capturedGeneration: Int) -> Profile? {
         let cleanLogin = login?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let secret = password ?? ""
         if cleanLogin.isEmpty || secret.isEmpty { return nil }
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
+        // Повторная проверка под тем же lock, что и запись: wipe мог
+        // начаться или уже закончиться после решения мигрировать.
+        guard legacyMigrationMayWrite(
+            wipePending: WipeState.isPending(),
+            capturedGeneration: capturedGeneration,
+            currentGeneration: ProfileMutationEpoch.currentLocked()
+        ) else { return nil }
         guard canMutate(), let current = healthyCurrent(), current.profiles.isEmpty else { return nil }
         let profile = Profile(id: ProfileRules.newId(), login: cleanLogin, password: secret)
         guard write(ProfileState(profiles: [profile], activeId: profile.id)) else { return nil }
