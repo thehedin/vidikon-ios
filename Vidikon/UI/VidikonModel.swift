@@ -2706,7 +2706,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             if !done { return Startup(profiles: nil, wipeRecovered: false) }
             let store = ProfileStore()
             if mayWrite() {
-                _ = LegacyCredentialStore().load().map { store.migrateLegacy(login: $0.0, password: $0.1) }
+                let captured = ProfileMutationEpoch.snapshot()
+                _ = LegacyCredentialStore().load().map {
+                    store.migrateLegacy(login: $0.0, password: $0.1, capturedGeneration: captured)
+                }
             }
             return Startup(profiles: store.load() ?? ProfileStore.unreadableLoad(), wipeRecovered: true)
         }
@@ -2721,7 +2724,11 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 _ = LegacyCredentialStore().clear()
             } else if store.state() == nil {
                 // Сбой чтения: легаси не стираем и не мигрируем поверх неизвестного blob.
-            } else if store.migrateLegacy(login: legacy.0, password: legacy.1) != nil {
+            } else if store.migrateLegacy(
+                login: legacy.0,
+                password: legacy.1,
+                capturedGeneration: ProfileMutationEpoch.snapshot()
+            ) != nil {
                 // Миграция реально сохранилась — легаси можно стереть.
                 _ = LegacyCredentialStore().clear()
             }
