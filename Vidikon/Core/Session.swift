@@ -81,6 +81,11 @@ actor SessionGate {
             try await join(existing.task)
             return
         }
+        // Тот же клиент уже логинится другим поколением: второй вход не стартуем.
+        if let other = flights.first(where: { $0.key.client == key.client }) {
+            try await join(other.value.task)
+            return
+        }
         // Запрос начался до уже завершённого успешного входа той же волны:
         // сессия восстановлена, второй login с clearSession не нужен.
         if let successAt = lastSuccessAt[key], successAt >= enteredAt {

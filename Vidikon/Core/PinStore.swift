@@ -144,6 +144,12 @@ final class PinStore {
             record.lockoutStartedUptime = 0
             if saveRecordLocked(record) {
                 clearUnsavedLockout()
+            } else {
+                // PIN верный, запись не удалась: лимит в памяти снимаем,
+                // иначе следующий verify снова увидит паузу.
+                Self.unsavedFailures = 0
+                Self.unsavedLockoutRemaining = 0
+                Self.unsavedLockoutStarted = 0
             }
             clearLegacyAttemptDefaults()
         } else {
@@ -239,8 +245,14 @@ final class PinStore {
             record.lockoutRemaining = wallLeft
             record.lockoutStartedUptime = uptime()
         }
-        _ = saveRecordLocked(record)
-        clearLegacyAttemptDefaults()
+        // Неудачная миграционная запись не должна стирать уже набранный лимит.
+        if saveRecordLocked(record) {
+            clearLegacyAttemptDefaults()
+        } else if (record.lockoutRemaining ?? 0) > 0 || (record.failedAttempts ?? 0) > 0 {
+            Self.unsavedFailures = record.failedAttempts
+            Self.unsavedLockoutRemaining = record.lockoutRemaining ?? 0
+            Self.unsavedLockoutStarted = record.lockoutStartedUptime ?? 0
+        }
     }
 
     private func lockoutRemainingLocked(_ record: inout PinRecord) -> TimeInterval {
@@ -251,6 +263,9 @@ final class PinStore {
         // Перезагрузка сбрасывает uptime: не даём обойти паузу ребутом
         // и переякориваем отсчёт, иначе 30 с могли бы длиться до прежнего uptime.
         if now < started {
+            // Истёкшую паузу ребут не воскрешает: remaining уже 0 после
+            // обычного хода времени, переякорить можно только живой остаток.
+            guard remaining > 0 else { return 0 }
             record.lockoutStartedUptime = now
             record.lockoutRemaining = remaining
             if saveRecordLocked(record) {
@@ -265,11 +280,23 @@ final class PinStore {
             }
             return remaining
         }
-        return max(0, remaining - (now - started))
+        let left = max(0, remaining - (now - started))
+        if left == 0, remaining > 0 {
+            record.lockoutRemaining = 0
+            record.lockoutStartedUptime = 0
+            _ = saveRecordLocked(record)
+        }
+        return left
     }
 
     private func applyUnsavedLockout(_ record: inout PinRecord) {
         guard let unsavedFailures = Self.unsavedFailures else { return }
+        if unsavedFailures == 0 {
+            record.failedAttempts = 0
+            record.lockoutRemaining = 0
+            record.lockoutStartedUptime = 0
+            return
+        }
         record.failedAttempts = max(record.failedAttempts ?? 0, unsavedFailures)
         record.lockoutRemaining = max(record.lockoutRemaining ?? 0, Self.unsavedLockoutRemaining)
         if Self.unsavedLockoutRemaining > 0 {
