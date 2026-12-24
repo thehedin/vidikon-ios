@@ -1,0 +1,68 @@
+name: iOS
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select current Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Run VidikonTests
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          SIM_ID=$(python3 - <<'PY'
+          import json, subprocess
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"], text=True
+          )
+          data = json.loads(raw)
+          runtimes = []
+          for runtime, devices in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              iphones = [
+                  device
+                  for device in devices
+                  if device.get("isAvailable", True)
+                  and device.get("name", "").startswith("iPhone")
+              ]
+              if iphones:
+                  runtimes.append((runtime, iphones))
+          if not runtimes:
+              raise SystemExit("No available iPhone simulator found")
+          runtimes.sort(key=lambda item: item[0], reverse=True)
+          _, iphones = runtimes[0]
+          preferred = [device for device in iphones if device.get("name") == "iPhone 17"]
+          chosen = (preferred or iphones)[0]
+          print(chosen["udid"])
+          PY
+          )
+          echo "Using simulator ${SIM_ID}"
+          xcrun simctl boot "${SIM_ID}" || true
+          xcrun simctl bootstatus "${SIM_ID}" -b
+          xcodebuild test \
+            -project Vidikon.xcodeproj \
+            -scheme Vidikon \
+            -destination "id=${SIM_ID}" \
+            -only-testing:VidikonTests \
+            CODE_SIGNING_ALLOWED=NO
