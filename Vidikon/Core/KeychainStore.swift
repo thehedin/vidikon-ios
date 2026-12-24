@@ -407,9 +407,8 @@ final class ProfileStore {
             if decoded.damaged {
                 return damagedLoad(surviving: decoded.state, unknownVersion: decoded.unknownVersion)
             }
-            migrateIfNeeded(raw: raw)
-            // Чтение, в том числе фоновое, backup не трогает: копия меняется
-            // только при явной записи профилей.
+            // Чтение не мигрирует blob и не пишет backup: версию 2 кладёт
+            // только явная мутация, и только если запись сейчас разрешена.
             return ProfileLoad(
                 state: decoded.state,
                 damaged: false,
@@ -440,23 +439,6 @@ final class ProfileStore {
             unknownVersion: unknownVersion,
             canRollback: backupAvailable() || rescueAvailable()
         )
-    }
-
-    /// Идемпотентная миграция здорового blob версии 1 в версию 2.
-    /// Повреждённое состояние не переписываем.
-    private func migrateIfNeeded(raw: String) {
-        let stored = ProfileCodec.storedVersion(raw) ?? ProfileCodec.legacyVersion
-        guard stored < ProfileCodec.version else { return }
-        let decoded = ProfileCodec.inspect(raw)
-        guard !decoded.damaged else { return }
-        // На чтении backup не затираем: там может лежать предыдущий валидный blob.
-        // Копию v1 кладём только если backup ещё пуст.
-        if !backupAvailable(), let current = currentRawData() {
-            guard storage.write(account: backupAccount, data: current) else { return }
-        }
-        // Пишем версию 2 напрямую: через write() чтение снова вызвало бы миграцию.
-        guard let encoded = ProfileCodec.encode(decoded.state).data(using: .utf8) else { return }
-        _ = storage.write(account: account, data: encoded)
     }
 
     private func backupAvailable() -> Bool {

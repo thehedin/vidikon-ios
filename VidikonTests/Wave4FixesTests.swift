@@ -99,6 +99,9 @@ final class Wave4FixesTests: XCTestCase {
         let raw = #"{"version":1,"activeId":"id-1","profiles":[{"id":"id-1","login":"legacy","password":"secret"}]}"#
         memory.put(raw, account: ProfileStore.stateAccount)
         XCTAssertEqual(store.load()?.damaged, false)
+        XCTAssertNil(memory.raw(ProfileStore.backupAccount))
+        XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), 1)
+        XCTAssertTrue(store.setActive(id: "id-1"))
         XCTAssertEqual(ProfileCodec.inspect(memory.raw(ProfileStore.backupAccount)).state.profiles.map(\.login), ["legacy"])
         XCTAssertEqual(ProfileCodec.storedVersion(memory.raw(ProfileStore.stateAccount)), ProfileCodec.version)
     }
