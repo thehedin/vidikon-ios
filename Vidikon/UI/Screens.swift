@@ -46,6 +46,7 @@ struct VidikonRoot: View {
             model.state.autoLoggingIn ? "1" : "0",
             model.state.pendingToken ?? "",
             model.state.profilesLoaded ? "1" : "0",
+            model.state.paymentGatewayUrl != nil ? "1" : "0",
         ].joined(separator: "|")
     }
 
@@ -56,7 +57,8 @@ struct VidikonRoot: View {
             pendingToken: model.state.pendingToken,
             profilesLoaded: model.state.profilesLoaded,
             sessionBusy: model.state.sessionBusy,
-            autoLoggingIn: model.state.autoLoggingIn
+            autoLoggingIn: model.state.autoLoggingIn,
+            paymentGatewayOpen: model.state.paymentGatewayUrl != nil
         )
     }
 
@@ -194,7 +196,8 @@ struct VidikonRoot: View {
             // не переключаем и вкладку не применяем, запрос не съедаем.
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             // При тихом холодном старте сессии ещё может не быть:
             // поднимаем её без показа экрана входа и ошибок.
@@ -217,7 +220,8 @@ struct VidikonRoot: View {
             guard !Task.isCancelled else { return }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
@@ -243,7 +247,8 @@ struct VidikonRoot: View {
             guard !Task.isCancelled else { return }
             guard notificationDeepLinkMayApply(
                 ready: notificationDeepLinkReadyNow,
-                locked: lock.isLocked
+                locked: lock.isLocked,
+                paymentGatewayOpen: model.state.paymentGatewayUrl != nil
             ) else { return }
             if let profileId = request.profileId,
                model.state.savedProfiles.contains(where: { $0.id == profileId }),
@@ -252,6 +257,7 @@ struct VidikonRoot: View {
                 // открываем и запрос не съедаем — повтор после sessionBusy.
                 return
             }
+            guard notificationTabMayApply(paymentGatewayOpen: model.state.paymentGatewayUrl != nil) else { return }
             model.applyNotificationTab(request.tab)
             model.consumeNotification()
         }
