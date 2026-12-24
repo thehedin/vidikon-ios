@@ -172,8 +172,13 @@ struct HomeView: View {
             // сбрасываем флаг автозагрузки, иначе повторное открытие
             // подэкрана застряло бы на «Загружаем…».
             loadedSubscreen = nil
+            panelOpen = false
+        }
+        .onChange(of: model.state.activeProfileId) { _ in
+            panelOpen = false
         }
         .onChange(of: model.subScreen) { screen in
+            panelOpen = false
             guard let screen else {
                 // Подэкран закрыли не через closeSub (выход, смена абонента,
                 // wipe): следующее открытие должно загрузить данные заново,
@@ -884,6 +889,7 @@ struct SupportView: View {
                 }
             }
             SupportWebView(host: host, profileKey: model.state.activeProfileId)
+                .id(model.state.activeProfileId)
         }
     }
 }
@@ -897,6 +903,9 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     @Published private(set) var canGoBack = false
     private var view: WKWebView?
     private var loadedProfileKey: String?
+    /// Поколение очистки/загрузки: запоздалый completion не грузит форму
+    /// уже сменённого абонента.
+    private var loadGeneration = 0
     private let form = URL(string: "https://vidikon.tv/pismo/")!
     /// Отдельный store на жизнь кабинета: не делим default с окном оплаты.
     private let dataStore = WKWebsiteDataStore.nonPersistent()
@@ -904,17 +913,44 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     func ensure(profileKey: String?) -> WKWebView {
         if let existing = view {
             if loadedProfileKey != profileKey {
-                // Черновик, история и cookies прежнего абонента не должны
-                // достаться новому: чистим и только потом грузим форму.
-                clear(existing) { [weak self] in
-                    self?.load(existing, profileKey: profileKey)
-                }
+                // Новый WKWebView с тем же nonPersistent store сбрасывает
+                // backForwardList: история прежнего абонента не должна
+                // остаться у кнопки «Назад».
+                return replaceView(profileKey: profileKey, previous: existing)
             }
             // onPageFinished при возврате на вкладку не будет: пересчитываем
             // историю назад при каждом показе.
             refreshCanGoBack(existing)
             return existing
         }
+        let created = makeWebView()
+        view = created
+        loadedProfileKey = profileKey
+        canGoBack = false
+        load(created, profileKey: profileKey)
+        refreshCanGoBack(created)
+        return created
+    }
+
+    private func replaceView(profileKey: String?, previous: WKWebView) -> WKWebView {
+        loadGeneration += 1
+        let generation = loadGeneration
+        previous.stopLoading()
+        previous.navigationDelegate = nil
+        previous.uiDelegate = nil
+        previous.removeFromSuperview()
+        let created = makeWebView()
+        view = created
+        loadedProfileKey = profileKey
+        canGoBack = false
+        clear(previous) { [weak self] in
+            guard let self, self.loadGeneration == generation else { return }
+            self.load(created, profileKey: profileKey)
+        }
+        return created
+    }
+
+    private func makeWebView() -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // Своё хранилище, не default(): clear() асинхронный и иначе пересекался
         // бы с cookies оплаты и других WebView того же процесса.
@@ -940,9 +976,6 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
             created.customUserAgent = base + " Safari/604.1"
         }
         created.allowsBackForwardNavigationGestures = true
-        view = created
-        load(created, profileKey: profileKey)
-        refreshCanGoBack(created)
         return created
     }
 
@@ -954,6 +987,7 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     /// Выход из кабинета: не оставляем персональные данные формы в cookies,
     /// истории и DOM-хранилищах.
     func destroy() {
+        loadGeneration += 1
         guard let view else { return }
         view.stopLoading()
         clear(view, completion: nil)
@@ -969,6 +1003,10 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         guard isSupportForm(form) else { return }
         view.load(URLRequest(url: form))
     }
+
+    func loadGenerationForTest() -> Int { loadGeneration }
+
+    func loadedProfileKeyForTest() -> String? { loadedProfileKey }
 
     private func refreshCanGoBack(_ view: WKWebView) {
         // @Published шлёт событие на любую запись: без проверки равенства
@@ -1101,12 +1139,29 @@ struct SupportWebView: UIViewRepresentable {
     @ObservedObject var host: SupportWebViewHost
     var profileKey: String?
 
-    func makeUIView(context: Context) -> WKWebView {
-        host.ensure(profileKey: profileKey)
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        attach(host.ensure(profileKey: profileKey), to: container)
+        return container
     }
 
-    func updateUIView(_ view: WKWebView, context: Context) {
-        _ = host.ensure(profileKey: profileKey)
+    func updateUIView(_ container: UIView, context: Context) {
+        let web = host.ensure(profileKey: profileKey)
+        if container.subviews.first !== web {
+            container.subviews.forEach { $0.removeFromSuperview() }
+            attach(web, to: container)
+        }
+    }
+
+    private func attach(_ web: WKWebView, to container: UIView) {
+        web.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(web)
+        NSLayoutConstraint.activate([
+            web.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            web.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            web.topAnchor.constraint(equalTo: container.topAnchor),
+            web.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
     }
     // dismantleUIView не переопределяем: экземпляр остаётся в host и вернётся
     // при повторном открытии вкладки. Уничтожение — при выходе из кабинета.
