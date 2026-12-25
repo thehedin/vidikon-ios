@@ -91,6 +91,18 @@ final class VkClientTests: XCTestCase {
         XCTAssertTrue(posts[0].links.contains { $0.url == "https://vk.com/id42" })
     }
 
+    func testWallPostDateUsesMoscowDay() {
+        // 31 декабря 2024 23:00 UTC — в Москве уже 1 января 2025.
+        let html = """
+        {"apiPrefetchCache":[{"method":"wall.get","response":{"items":[
+          {"id":1,"date":1735686000,"text":"Новогодний пост"}
+        ]}}]}
+        """
+        let posts = client.parseWallPosts(html, limit: 5)
+        XCTAssertEqual(posts.count, 1)
+        XCTAssertEqual(posts[0].date, "01.01.2025")
+    }
+
     func testKeepsCaptionsOfRegularLinksAndMentions() {
         let post = VkPost(
             id: 7,

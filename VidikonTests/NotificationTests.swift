@@ -263,7 +263,9 @@ final class NotificationTests: XCTestCase {
         )
         XCTAssertNil(enough.shortfall)
         XCTAssertEqual(enough.cycle, "2026-12")
-        let charged = balanceDecision(
+        // Платёж 1-го числа сам по себе не списание: при низком балансе
+        // предупреждение всё равно нужно.
+        let paymentOnFirst = balanceDecision(
             balance: 10,
             rents: [600],
             payments: [Payment(date: "1 декабря 2026", amount: "600")],
@@ -273,7 +275,7 @@ final class NotificationTests: XCTestCase {
             cycle: nil,
             notified: []
         )
-        XCTAssertNil(charged.shortfall)
+        XCTAssertEqual(paymentOnFirst.shortfall!, 590, accuracy: 0.001)
         let tooEarly = balanceDecision(
             balance: 10,
             rents: [600],
@@ -286,6 +288,25 @@ final class NotificationTests: XCTestCase {
         )
         XCTAssertNil(tooEarly.shortfall)
         XCTAssertNil(tooEarly.cycle)
+    }
+
+    func testPaymentRowIsNeverTheMonthlyCharge() {
+        var moscow = moscowCabinetCalendar()
+        moscow.timeZone = moscowTimeZone()
+        let beforeFirst = moscow.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 23))!
+        let firstMorning = moscow.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 0, minute: 30))!
+        let later = moscow.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
+        // До 1 декабря списания декабря ещё не было.
+        XCTAssertFalse(wasChargedThisMonth(month: 12, year: 2026, now: beforeFirst, calendar: moscow))
+        // Списание — календарный факт 1-го числа по Москве, не платёж.
+        XCTAssertTrue(wasChargedThisMonth(month: 12, year: 2026, now: firstMorning, calendar: moscow))
+        XCTAssertTrue(wasChargedThisMonth(month: 12, year: 2026, now: later, calendar: moscow))
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        // 30 ноября 22:30 UTC — в Москве уже 1 декабря.
+        let utcEvening = utc.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 22, minute: 30))!
+        XCTAssertTrue(wasChargedThisMonth(month: 12, year: 2026, now: utcEvening, calendar: moscow))
     }
 
     func testStartupRetriesOnlyTransientLoginFailures() {

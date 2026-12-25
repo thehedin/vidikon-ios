@@ -78,6 +78,22 @@ final class DateTests: XCTestCase {
         XCTAssertEqual(daysUntilNextCharge(now: lastDay, calendar: calendar), 1)
     }
 
+    func testCabinetDatesUseMoscowWithoutDeviceFallback() {
+        XCTAssertEqual(moscowTimeZone().identifier, "Europe/Moscow")
+        XCTAssertEqual(moscowCabinetCalendar().timeZone.identifier, "Europe/Moscow")
+        XCTAssertEqual(cabinetCivilCalendar().timeZone.identifier, "Europe/Moscow")
+        XCTAssertEqual(CabinetUIState.cabinetCalendar().timeZone.identifier, "Europe/Moscow")
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        // 31 декабря 22:30 UTC — в Москве уже 1 января, до февральского списания 31 день.
+        let nye = utc.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 22, minute: 30))!
+        XCTAssertEqual(daysUntilNextCharge(now: nye), 31)
+        XCTAssertEqual(CabinetUIState.defaultPeriod(now: nye).1, "2027-01-01")
+        XCTAssertEqual(isoDayString(nye), "2027-01-01")
+        XCTAssertEqual(cabinetDayString(nye), "01.01.2027")
+    }
+
     func testParsesRussianMonthNames() {
         XCTAssertEqual(parseCabinetDate("28 сентября 2026"), CabinetDate(day: 28, month: 9, year: 2026))
         XCTAssertEqual(parseCabinetDate("1 января 2026"), CabinetDate(day: 1, month: 1, year: 2026))

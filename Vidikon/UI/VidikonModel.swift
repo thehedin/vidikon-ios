@@ -185,12 +185,10 @@ struct CabinetUIState {
             || paymentGatewayUrl != nil
     }
 
-    /// Григорианский календарь в поясе устройства: даты кабинета не должны
-    /// зависеть от выбранного пользователем календаря (буддийский и т.п.).
+    /// Григорианский календарь в поясе Москвы: даты кабинета не должны
+    /// зависеть от пояса устройства или выбранного календаря.
     static func cabinetCalendar() -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone.current
-        return calendar
+        moscowCabinetCalendar()
     }
 
     static func defaultPeriod(now: Date = Date(), calendar: Calendar = CabinetUIState.cabinetCalendar()) -> (String, String) {

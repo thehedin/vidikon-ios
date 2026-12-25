@@ -849,7 +849,7 @@ enum DayPart {
     case morning, day, evening
 
     static func current() -> DayPart {
-        let hour = Calendar.current.component(.hour, from: Date())
+        let hour = moscowCabinetCalendar().component(.hour, from: Date())
         switch hour {
         case 5...11: return .morning
         case 12...16: return .day

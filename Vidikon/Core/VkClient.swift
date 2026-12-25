@@ -60,7 +60,7 @@ final class VkClient {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "dd.MM.yyyy"
-        formatter.timeZone = TimeZone.current
+        formatter.timeZone = moscowTimeZone()
         var posts: [VkPost] = []
         for element in items {
             guard let object = element as? [String: Any] else { continue }

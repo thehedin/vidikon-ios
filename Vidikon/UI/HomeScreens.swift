@@ -718,6 +718,7 @@ struct BalancePage: View {
             // POSIX-локаль исключает AM/PM у пользователей с 12-часовым форматом.
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = moscowTimeZone()
             formatter.dateFormat = "dd.MM.yyyy HH:mm"
             let formatted = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(updatedAt) / 1000))
             return "Сохранённые данные от \(formatted). Баланс обновится после переключения."

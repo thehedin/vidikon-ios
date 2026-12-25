@@ -8,7 +8,20 @@ func pluralDays(_ days: Int) -> String {
     return "дней"
 }
 
-func daysUntilNextCharge(now: Date = Date(), calendar input: Calendar = .current) -> Int {
+func moscowTimeZone() -> TimeZone {
+    // Пояс кабинета всегда московский: запасной пояс устройства сдвинул бы сутки.
+    TimeZone(identifier: "Europe/Moscow")!
+}
+
+/// Календарь баланса и месяца: сутки кабинета московские, не пояс устройства.
+func moscowCabinetCalendar() -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = moscowTimeZone()
+    calendar.locale = Locale(identifier: "en_US_POSIX")
+    return calendar
+}
+
+func daysUntilNextCharge(now: Date = Date(), calendar input: Calendar = moscowCabinetCalendar()) -> Int {
     let calendar = input
     let parts = calendar.dateComponents([.year, .month, .day], from: now)
     guard let year = parts.year, let month = parts.month, let day = parts.day,
@@ -44,9 +57,9 @@ func voluntaryStartDateMillis(_ date: String) -> Int64? {
     return Int64((parsed.timeIntervalSince1970 * 1000).rounded())
 }
 
-/// Григорианский календарь в поясе устройства: дата блокировки не должна
-/// уезжать на сутки из-за UTC-полуночи.
-func cabinetCivilCalendar(_ timeZone: TimeZone = .current) -> Calendar {
+/// Григорианский календарь в поясе Москвы: дата блокировки не должна
+/// уезжать на сутки из-за UTC-полуночи или пояса устройства.
+func cabinetCivilCalendar(_ timeZone: TimeZone = moscowTimeZone()) -> Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = timeZone
     calendar.locale = Locale(identifier: "en_US_POSIX")
@@ -98,7 +111,7 @@ func voluntaryDurationAllowed(_ days: Int) -> Bool {
 func voluntaryStartDateAllowed(
     _ startDate: String,
     today: Date = Date(),
-    calendar input: Calendar = .current
+    calendar input: Calendar = moscowCabinetCalendar()
 ) -> Bool {
     guard let selected = voluntaryStartDateMillis(startDate) else { return false }
     let calendar = input
@@ -193,10 +206,10 @@ func historyPeriodValid(from: String, to: String) -> Bool {
 }
 
 /// Границы выбора начала блокировки: с завтрашнего дня и не позже чем через
-/// 10 дней (те же, что у datepicker кабинета) — локальная полночь.
+/// 10 дней (те же, что у datepicker кабинета) — полночь по Москве.
 func voluntaryStartDateRange(
     today: Date = Date(),
-    calendar input: Calendar = .current
+    calendar input: Calendar = moscowCabinetCalendar()
 ) -> ClosedRange<Date> {
     var calendar = input
     let startOfToday = calendar.startOfDay(for: today)

@@ -183,6 +183,8 @@ struct VidikonRoot: View {
         }
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
+        .environment(\.calendar, moscowCabinetCalendar())
+        .environment(\.timeZone, moscowTimeZone())
         .onAppear { model.initialize() }
         .task(id: notificationTaskID) {
             while !Task.isCancelled {

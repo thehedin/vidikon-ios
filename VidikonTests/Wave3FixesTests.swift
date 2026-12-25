@@ -346,6 +346,7 @@ final class Wave3Priority2Tests: XCTestCase {
     func testCabinetCalendarStaysGregorian() {
         let calendar = CabinetUIState.cabinetCalendar()
         XCTAssertEqual(calendar.identifier, .gregorian)
+        XCTAssertEqual(calendar.timeZone.identifier, "Europe/Moscow")
     }
 
     func testNeighborOperationKeepsTheSameEpoch() {

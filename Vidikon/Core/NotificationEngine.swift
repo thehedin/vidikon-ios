@@ -29,7 +29,7 @@ func syncDecision(
     lastPaymentCheckAt: Int64,
     lastBalanceCheckAt: Int64,
     balanceNotifiedCycle: String?,
-    calendar input: Calendar = .current
+    calendar input: Calendar = moscowCabinetCalendar()
 ) -> SyncDecision {
     guard notificationsEnabled, preferences.master, hasSubscriber else {
         return SyncDecision(checkNews: false, checkPayments: false, checkBalance: false)
@@ -162,17 +162,6 @@ func balanceCheckShouldAdvance(parsedBalance: Bool, parsedRent: Bool) -> Bool {
     parsedBalance && parsedRent
 }
 
-func moscowTimeZone() -> TimeZone {
-    TimeZone(identifier: "Europe/Moscow") ?? .current
-}
-
-/// Календарь баланса и месяца: сутки кабинета московские, не пояс устройства.
-func moscowCabinetCalendar() -> Calendar {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = moscowTimeZone()
-    return calendar
-}
-
 func mergedSeenPaymentKeys(planned: Set<String>, current: Set<String>, known: [String]) -> Set<String> {
     mergePaymentKeys(known, planned.union(current))
 }
@@ -271,21 +260,19 @@ func pluralNewPayments(_ count: Int) -> String {
     return "новых платежей"
 }
 
-func wasChargedThisMonth(payments: [Payment], rent: Double, month: Int, year: Int) -> Bool {
-    payments.contains { payment in
-        guard let date = parseCabinetDate(payment.date) else { return false }
-        if date.day != 1 || date.month != month || normalizeYear(date.year) != year { return false }
-        // Пополнение 1-го числа не должно считаться списанием и глушить
-        // предупреждение о балансе на весь месяц.
-        let status = (payment.status ?? "").lowercased()
-        if ["зачисл", "поступ", "пополн", "возврат"].contains(where: { status.contains($0) }) { return false }
-        // Нечитаемая сумма ничего не доказывает: лучше проверить позже,
-        // чем молчать месяц.
-        guard let amount = parseMoney(payment.amount) else { return false }
-        // Близкая к абонплате сумма, а не «любая не меньше»: иначе один
-        // платёж 900 закрывал бы две услуги по 500.
-        return abs(abs(amount) - rent) <= max(1, rent * 0.1)
-    }
+/// Абонплата списывается 1-го числа нового месяца по Москве.
+/// Строка платежа сама по себе списанием не считается.
+func wasChargedThisMonth(
+    month: Int,
+    year: Int,
+    now: Date = Date(),
+    calendar: Calendar = moscowCabinetCalendar()
+) -> Bool {
+    let parts = calendar.dateComponents([.year, .month, .day], from: now)
+    guard let nowYear = parts.year, let nowMonth = parts.month, let nowDay = parts.day else { return false }
+    if nowYear != year { return nowYear > year }
+    if nowMonth != month { return nowMonth > month }
+    return nowDay >= 1
 }
 
 struct BalanceDecision: Equatable {
@@ -320,8 +307,16 @@ func balanceDecision(
         return BalanceDecision(shortfall: nil, cycle: monthKey, notified: kept)
     }
     let total = positive.reduce(0, +)
-    let charged = positive.allSatisfy { wasChargedThisMonth(payments: payments, rent: $0, month: month, year: year) }
-    if balance + 0.005 >= total || charged {
+    // Списание — календарный факт: 1-е число этого месяца уже наступило.
+    // Строка платежа сама по себе списанием не считается, поэтому низкий
+    // остаток после 1-го всё равно сравниваем с абонплатой.
+    let calendar = moscowCabinetCalendar()
+    let checkedAt = calendar.date(from: DateComponents(year: year, month: month, day: max(day, 1))) ?? Date()
+    let charged = day >= 1 && wasChargedThisMonth(month: month, year: year, now: checkedAt, calendar: calendar)
+    if !charged {
+        return BalanceDecision(shortfall: nil, cycle: cycle, notified: kept)
+    }
+    if balance + 0.005 >= total {
         return BalanceDecision(shortfall: nil, cycle: monthKey, notified: kept)
     }
     let marker = "\(monthKey)|\(SyncSchedule.balanceMarker)"
