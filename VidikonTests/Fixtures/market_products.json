@@ -1,0 +1,32 @@
+{
+  "response": {
+    "count": 2,
+    "items": [
+      {
+        "id": 9042912,
+        "owner_id": -39755887,
+        "title": "Интернет-800 + ТВ",
+        "description": "Скорость доступа к Интернет 800 Мбит/с.\n\nБесплатные бонусы:\n- ночное ускорение;\n- списание в конце периода.",
+        "price": {
+          "amount": "110000",
+          "currency": { "id": 643, "name": "RUB", "title": "₽" },
+          "text": "1,100 ₽"
+        },
+        "availability": 0,
+        "thumb": [
+          { "url": "https://img.test/t75.jpg", "width": 75, "height": 90 },
+          { "url": "https://img.test/t150.jpg", "width": 150, "height": 180 }
+        ]
+      },
+      {
+        "id": 2176688,
+        "owner_id": -39755887,
+        "title": "ТВ Социальный",
+        "description": "Количество каналов - 35\n\nСоциальный пакет.",
+        "price": { "text": "169 ₽" },
+        "availability": 0,
+        "thumb": []
+      }
+    ]
+  }
+}

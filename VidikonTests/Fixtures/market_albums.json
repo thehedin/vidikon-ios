@@ -1,0 +1,37 @@
+{
+  "response": {
+    "count": 2,
+    "items": [
+      {
+        "id": 3,
+        "owner_id": -39755887,
+        "title": "Интернет + ТВ",
+        "count": 2,
+        "updated_time": 1704134270,
+        "is_main": false,
+        "is_hidden": false,
+        "photo": {
+          "album_id": -53,
+          "owner_id": -39755887,
+          "sizes": [
+            { "type": "s", "width": 72, "height": 37, "url": "https://img.test/s.jpg" },
+            { "type": "x", "width": 640, "height": 331, "url": "https://img.test/x.jpg" }
+          ]
+        }
+      },
+      {
+        "id": 1,
+        "owner_id": -39755887,
+        "title": "Интернет",
+        "count": 1,
+        "photo": {
+          "album_id": -53,
+          "owner_id": -39755887,
+          "sizes": [
+            { "type": "s", "width": 72, "height": 37, "url": "https://img.test/s1.jpg" }
+          ]
+        }
+      }
+    ]
+  }
+}
