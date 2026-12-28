@@ -10,6 +10,13 @@ workflows:
       # Без токена сборка проходит, но публикация в Releases пропускается.
       groups:
         - github_publish
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'main'
+          include: true
+      cancel_previous_builds: true
     scripts:
       - name: Build and test on simulator
         script: |
