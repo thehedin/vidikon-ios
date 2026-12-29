@@ -235,6 +235,12 @@ func sessionOpClearsBusyOnCancel(captured: Int, current: Int) -> Bool {
     captured == current
 }
 
+/// applySuccess вернул false (отмена при подгрузке ФИО или смена эпохи):
+/// не оставляем экран смены пароля в вечном busy, но и не показываем успех.
+func sessionOpClearsBusyAfterFailedApply(stillCurrent: Bool, clearsOnCancel: Bool) -> Bool {
+    stillCurrent || clearsOnCancel
+}
+
 /// Удаление активного абонента сначала гасит его сессию, потом входит в следующего.
 func profileRemovalClearsSessionBeforeSwitch(removedActive: Bool) -> Bool {
     removedActive
@@ -1597,7 +1603,18 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                             password: newPassword,
                             result: session,
                             saved: saved!,
-                        ) else { return }
+                        ) else {
+                            if sessionOpClearsBusyAfterFailedApply(
+                                stillCurrent: self.opStillCurrent(generation),
+                                clearsOnCancel: sessionOpClearsBusyOnCancel(
+                                    captured: generation,
+                                    current: self.opEpoch,
+                                ),
+                            ) {
+                                state.passwordChangeBusy = false
+                            }
+                            return
+                        }
                         guard self.opStillCurrent(generation) else { return }
                         state.successMessage = "Пароль успешно изменен"
                         state.passwordChangeBusy = false

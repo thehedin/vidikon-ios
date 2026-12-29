@@ -246,6 +246,12 @@ final class Wave4FixesTests: XCTestCase {
         XCTAssertFalse(privacyCurtainVisible(sceneActive: true, pinEnabled: true, corrupted: false))
         XCTAssertFalse(privacyCurtainVisible(sceneActive: false, pinEnabled: false, corrupted: false))
     }
+
+    func testFailedApplySuccessClearsBusyOnlyForCurrentSession() {
+        XCTAssertTrue(sessionOpClearsBusyAfterFailedApply(stillCurrent: true, clearsOnCancel: false))
+        XCTAssertTrue(sessionOpClearsBusyAfterFailedApply(stillCurrent: false, clearsOnCancel: true))
+        XCTAssertFalse(sessionOpClearsBusyAfterFailedApply(stillCurrent: false, clearsOnCancel: false))
+    }
 }
 
 private final class Wave4MemoryProfileStorage: ProfileBlobStorage {
