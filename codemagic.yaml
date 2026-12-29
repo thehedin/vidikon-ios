@@ -97,7 +97,6 @@ workflows:
           SHA="${CM_COMMIT:-unknown}"
           SHA="${SHA:0:7}"
           VERSION=$(grep -oE 'MARKETING_VERSION: "[^"]+"' project.yml | head -1 | cut -d'"' -f2)
-          BUILD=$(grep -oE 'CURRENT_PROJECT_VERSION: "[^"]+"' project.yml | head -1 | cut -d'"' -f2)
           TAG="v${VERSION}"
           NOTES=$(printf '%s\n' \
             "**Видикон — личный кабинет для iPhone**" \
@@ -106,7 +105,6 @@ workflows:
             "Пошаговая инструкция — [INSTALL.md](https://github.com/${REPO}/blob/main/INSTALL.md)." \
             "" \
             "- Версия: ${VERSION}" \
-            "- Сборка: ${BUILD}" \
             "- Коммит: \`${SHA}\`" \
             "" \
             "Сборка живёт 7 дней с момента подписи, затем приложение нужно установить" \
@@ -119,7 +117,7 @@ workflows:
             gh release create "$TAG" \
               --repo "$REPO" \
               --target "${CM_COMMIT:-main}" \
-              --title "Видикон для iOS — версия ${VERSION} (сборка ${BUILD})" \
+              --title "Видикон для iOS — версия ${VERSION}" \
               --notes "$NOTES" \
               Vidikon-unsigned.ipa
           fi
