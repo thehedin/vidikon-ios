@@ -98,11 +98,16 @@ struct ConnectClient {
 
     // --- Тестируемые парсеры (без сети) ---
 
-    /** Список улиц из ответа action=city: [{"id":"ул …","text":"ул …"}]. */
-    func parseStreets(_ body: String) -> [String] {
+    /**
+     * Список улиц из ответа action=city: [{"id":"ул …","text":"ул …"}].
+     * Битый/not-JSON ответ — ошибка, а не пустой список «улиц нет».
+     */
+    func parseStreets(_ body: String) throws -> [String] {
         guard let data = body.data(using: .utf8),
               let root = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
-        else { return [] }
+        else {
+            throw ConnectError(message: "Не удалось загрузить список улиц")
+        }
         return root.compactMap { item in
             let text = item["text"] as? String ?? ""
             return text.isEmpty ? nil : text
@@ -230,14 +235,14 @@ struct ConnectClient {
             urlEncoded: true,
         )
         if !isBegetChallenge(first) {
-            return parseStreets(first)
+            return try parseStreets(first)
         }
         let retry = try await postForm(
             [("action", "city"), ("data", "")],
             urlEncoded: true,
             begetCookie: true,
         )
-        return parseStreets(retry)
+        return try parseStreets(retry)
     }
 
     /** База адресов (улица → дома) со страницы /internet/. */

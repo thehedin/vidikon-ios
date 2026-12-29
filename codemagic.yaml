@@ -111,10 +111,10 @@ workflows:
             "" \
             "Сборка живёт 7 дней с момента подписи, затем приложение нужно установить" \
             "заново (данные сохраняются).")
-          # Фиксированный релиз версии: не удаляем старые релизы и не перетираем чужие.
+          # Неизменяемый релиз версии: существующий не перезаписываем
+          # (ни IPA, ни заметки); публикуем только новый тег.
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            gh release upload "$TAG" Vidikon-unsigned.ipa --repo "$REPO" --clobber
-            gh release edit "$TAG" --repo "$REPO" --title "Видикон для iOS — версия ${VERSION} (сборка ${BUILD})" --notes "$NOTES"
+            echo "Release $TAG already exists — leaving it unchanged."
           else
             gh release create "$TAG" \
               --repo "$REPO" \

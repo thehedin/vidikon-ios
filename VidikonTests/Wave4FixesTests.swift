@@ -20,6 +20,14 @@ final class Wave4FixesTests: XCTestCase {
         XCTAssertTrue(ProfileCodec.inspect("  ").damaged)
     }
 
+    func testGreetingFioIsPrefetchedOnlyOnFirstColdNonDemoLogin() {
+        XCTAssertTrue(shouldPrefetchGreetingFio(hadNoSession: true, savedFio: nil, demo: false))
+        XCTAssertTrue(shouldPrefetchGreetingFio(hadNoSession: true, savedFio: "   ", demo: false))
+        XCTAssertFalse(shouldPrefetchGreetingFio(hadNoSession: true, savedFio: "Иванов Иван", demo: false))
+        XCTAssertFalse(shouldPrefetchGreetingFio(hadNoSession: false, savedFio: nil, demo: false))
+        XCTAssertFalse(shouldPrefetchGreetingFio(hadNoSession: true, savedFio: nil, demo: true))
+    }
+
     func testAcceptSurvivingRefusesEmptyRemainderAndKeepsBackup() {
         let memory = Wave4MemoryProfileStorage()
         let store = ProfileStore(storage: memory)

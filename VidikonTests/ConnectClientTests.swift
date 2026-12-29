@@ -12,17 +12,20 @@ final class ConnectClientTests: XCTestCase {
     // --- Улицы ---
 
     func testParsesStreetsFromCityResponse() throws {
-        let streets = client.parseStreets(try Fixtures.json("connect_streets"))
+        let streets = try client.parseStreets(try Fixtures.json("connect_streets"))
         XCTAssertEqual(
             ["пл Соборная", "б-р Народный", "п Элеватор", "ул Гагарина", "ш Касимовское"],
             streets,
         )
     }
 
-    func testEmptyAndBrokenStreetsBodyGivesEmptyList() {
-        XCTAssertTrue(client.parseStreets("").isEmpty)
-        XCTAssertTrue(client.parseStreets("{\"error\":{}}").isEmpty)
-        XCTAssertTrue(client.parseStreets("not json").isEmpty)
+    func testEmptyAndBrokenStreetsBodyThrowsLoadError() throws {
+        for body in ["", "{\"error\":{}}", "not json"] {
+            XCTAssertThrowsError(try client.parseStreets(body)) { error in
+                XCTAssertEqual("Не удалось загрузить список улиц", (error as? ConnectError)?.message)
+            }
+        }
+        XCTAssertTrue(try client.parseStreets("[]").isEmpty)
     }
 
     // --- База адресов ---

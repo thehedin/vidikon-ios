@@ -681,6 +681,8 @@ struct LoginView: View {
                     }
                 }
                 // Карточка формы наплывает на скруглённый низ хедера.
+                let loginEnabled = !model.state.loading && !model.state.wipePending
+                    && !login.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty
                 VStack(spacing: 16) {
                     StartField(label: "Логин", text: $login)
                         .textInputAutocapitalization(.never)
@@ -706,15 +708,12 @@ struct LoginView: View {
                     .buttonStyle(PressScaleButtonStyle())
                     .background(
                         Capsule().fill(
-                            model.state.loading
+                            loginEnabled || model.state.loading
                                 ? VidikonPalette.primary
                                 : VidikonPalette.buttonDisabled,
                         ),
                     )
-                    .disabled(
-                        model.state.loading || model.state.wipePending
-                            || login.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty,
-                    )
+                    .disabled(!loginEnabled)
                     Link("Забыли пароль?", destination: URL(string: "tel:+74912709709")!)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(VidikonPalette.primary)

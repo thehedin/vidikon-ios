@@ -268,6 +268,12 @@ func shouldCheckPendingCreditAfterCabinetLoad(hasToken: Bool) -> Bool {
     hasToken
 }
 
+/// При первом холодном входе снимок профиля ещё без ФИО: подгружаем имя до
+/// показа приветствия, чтобы имя появилось сразу, а не со второго входа.
+func shouldPrefetchGreetingFio(hadNoSession: Bool, savedFio: String?, demo: Bool) -> Bool {
+    hadNoSession && !demo && (savedFio ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
 func pinDialogResultApplies(cancelled: Bool) -> Bool { !cancelled }
 
 func notificationMasterDeniedOpensSettings(granted: Bool) -> Bool { !granted }
@@ -753,7 +759,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     }
                     return
                 }
-                applySuccess(login: login, password: password, result: result, saved: saved!)
+                await applySuccess(login: login, password: password, result: result, saved: saved!)
                 loadAll()
             case .passwordChangeRequired(let token, let form):
                 state.loading = false
@@ -802,7 +808,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
                         backup = nil
-                        applySuccess(login: loginName, password: newPassword, result: result, saved: saved!)
+                        await applySuccess(login: loginName, password: newPassword, result: result, saved: saved!)
                         loadAll()
                     }
                 case .failure(let message, let changed):
@@ -881,7 +887,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         state.message = "Не удалось сохранить профиль после входа"
                         return
                     }
-                    if applySuccess(login: loginName, password: password, result: continued, saved: saved) {
+                    if await applySuccess(login: loginName, password: password, result: continued, saved: saved) {
                         loadAll()
                     } else {
                         guard self.generation == generation else { return }
@@ -909,7 +915,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         state.message = "Не удалось сохранить профиль после входа"
                         return
                     }
-                    if applySuccess(login: loginName, password: password, result: result, saved: saved) {
+                    if await applySuccess(login: loginName, password: password, result: result, saved: saved) {
                         loadAll()
                     } else {
                         state.loading = false
@@ -1578,7 +1584,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     if saved?.activeFor(loginName) == nil {
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
-                        applySuccess(login: loginName, password: newPassword, result: session, saved: saved!)
+                        await applySuccess(login: loginName, password: newPassword, result: session, saved: saved!)
                         state.successMessage = "Пароль успешно изменен"
                         state.passwordChangeBusy = false
                         if self.subScreen == screen { self.subScreen = nil }
@@ -2624,7 +2630,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 client = next
                 bindSessionGate()
                 backup = nil
-                applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
+                await applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
             } else {
                 guard profileSwitchMaySetActive(loginConfirmed: true),
                       profileSwitchRequiresSetActive(profiles.setActive(id: target.id)) else {
@@ -2648,7 +2654,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 client = next
                 bindSessionGate()
                 backup = nil
-                applySuccess(login: target.login, password: target.password, result: result, saved: saved)
+                await applySuccess(login: target.login, password: target.password, result: result, saved: saved)
             }
             state.profileBusy = false
             loadAll()
@@ -2706,7 +2712,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
     }
 
     @discardableResult
-    private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) -> Bool {
+    private func applySuccess(login: String, password: String, result: LoginResult, saved: ProfileState) async -> Bool {
         guard case .success(let token, let balance, let accounts) = result else { return false }
         guard sessionProfileMatchesLogin(saved, login: login) else { return false }
         // Приветствие — только при переходе «нет сессии → сессия»;
@@ -2718,6 +2724,32 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         // запоминаем значение отдельно.
         let hadNoSession = state.token == nil
         let greetingFromAuto = state.autoLoggingIn
+        let generation = self.generation
+        let client = self.client
+        var greetingSaved = saved
+        // При первом холодном входе снимок профиля ещё без ФИО: подгружаем имя
+        // до показа приветствия, иначе приветствие нового пользователя без имени.
+        if let active = saved.activeFor(login),
+           shouldPrefetchGreetingFio(
+               hadNoSession: hadNoSession,
+               savedFio: active.fio,
+               demo: DemoMode.isEnabled,
+           ) {
+            do {
+                let info = try await client.profile()
+                if let fio = info.fio,
+                   !fio.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   self.generation == generation {
+                    _ = profiles.updateSnapshot(id: active.id, fio: fio)
+                    greetingSaved = profiles.state() ?? saved
+                }
+            } catch is CancellationError {
+                return false
+            } catch {
+                // Имя не загрузилось — не срываем вход, приветствие будет без имени.
+            }
+        }
+        guard self.generation == generation else { return false }
         state.loading = false
         state.autoLoggingIn = false
         state.profileBusy = false
@@ -2728,8 +2760,8 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.sessionPassword = password
         state.balance = balance
         state.accounts = accounts
-        state.savedProfiles = saved.profiles
-        state.activeProfileId = saved.activeId
+        state.savedProfiles = greetingSaved.profiles
+        state.activeProfileId = greetingSaved.activeId
         state.message = nil
         // После выхода расписание было отменено — успешный вход возвращает его.
         engine.scheduleIfNeeded()
