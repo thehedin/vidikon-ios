@@ -1592,7 +1592,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     if saved?.activeFor(loginName) == nil {
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
-                        await applySuccess(login: loginName, password: newPassword, result: session, saved: saved!)
+                        guard await applySuccess(
+                            login: loginName,
+                            password: newPassword,
+                            result: session,
+                            saved: saved!,
+                        ) else { return }
+                        guard self.opStillCurrent(generation) else { return }
                         state.successMessage = "Пароль успешно изменен"
                         state.passwordChangeBusy = false
                         if self.subScreen == screen { self.subScreen = nil }
