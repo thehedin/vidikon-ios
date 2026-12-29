@@ -13,7 +13,7 @@ Vidikon — личный кабинет провайдера для iPhone. Вх
 Актуальный файл сборки (`Vidikon-unsigned.ipa`) всегда лежит здесь, в разделе
 Assets:
 
-**https://github.com/thehedin/vidikon-ios/releases/tag/latest**
+**https://github.com/thehedin/vidikon-ios/releases/latest**
 
 Ссылка не меняется — в релиз автоматически попадает последняя версия.
 

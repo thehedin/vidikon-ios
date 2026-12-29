@@ -180,12 +180,38 @@ struct VidikonRoot: View {
                     .accessibilityAddTraits(.isModal)
                     .accessibilityViewIsModal(true)
             }
+            if privacyCurtainVisible(
+                sceneActive: scenePhase == .active,
+                pinEnabled: model.security.enabled,
+                corrupted: model.security.corrupted
+            ) {
+                VidikonPalette.canvas
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+            }
         }
         .foregroundStyle(VidikonPalette.ink)
         .tint(VidikonPalette.primary)
         .environment(\.calendar, moscowCabinetCalendar())
         .environment(\.timeZone, moscowTimeZone())
         .onAppear { model.initialize() }
+        .onChange(of: scenePhase) { phase in
+            if phase != .active, model.security.enabled, !model.security.corrupted {
+                lock.lock()
+            }
+        }
+        .onChange(of: model.security.enabled) { enabled in
+            if !enabled && !model.security.corrupted {
+                lock.unlock()
+            } else if enabled && !model.security.corrupted && scenePhase != .active {
+                lock.lock()
+            }
+        }
+        .onChange(of: model.security.corrupted) { corrupted in
+            // Повторное чтение после сбоя: защиты нет — снимаем замок, иначе
+            // останется LockScreen без валидного PIN.
+            if !corrupted && !model.security.enabled { lock.unlock() }
+        }
         .task(id: notificationTaskID) {
             while !Task.isCancelled {
             guard let request = model.pendingNotification else { return }
@@ -305,14 +331,6 @@ struct VidikonRoot: View {
             return
             }
         }
-        .onChange(of: model.security.enabled) { enabled in
-            if !enabled && !model.security.corrupted { lock.unlock() }
-        }
-        .onChange(of: model.security.corrupted) { corrupted in
-            // Повторное чтение после сбоя: защиты нет — снимаем замок, иначе
-            // останется LockScreen без валидного PIN.
-            if !corrupted && !model.security.enabled { lock.unlock() }
-        }
         .onChange(of: model.state.wipeRecovered) { recovered in
             if recovered { model.refreshSecurity() }
         }
@@ -322,6 +340,7 @@ struct VidikonRoot: View {
 struct LockScreen: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pin = ""
     @State private var message: String?
     @State private var busy = false
@@ -375,6 +394,9 @@ struct LockScreen: View {
             // Проверяем биометрию в рантайме, как Android (canAuthenticate):
             // настройка могла остаться включённой, а сканер — исчезнуть
             // (биометрия снята в настройках устройства, сбой службы).
+            // Биометрию не запрашиваем, пока сцена не в переднем плане:
+            // при уходе в фон замок ставится сразу, запрос покажет при возврате.
+            guard scenePhase == .active else { return }
             guard model.security.enabled || model.security.corrupted else { return }
             let context = LAContext()
             biometricReady = model.security.biometricEnabled

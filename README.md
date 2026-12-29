@@ -78,7 +78,7 @@
 
 Готовый неподписанный `.ipa` всегда лежит в свежем релизе:
 
-**https://github.com/thehedin/vidikon-ios/releases/tag/latest**
+**https://github.com/thehedin/vidikon-ios/releases/latest**
 
 Установка на iPhone — через Sideloadly или AltStore, пошагово описано в
 [`INSTALL.md`](INSTALL.md).
@@ -99,7 +99,7 @@ xcodebuild test \
 
 CI — [Codemagic](https://codemagic.io): [`codemagic.yaml`](codemagic.yaml)
 прогоняет тесты на симуляторе, собирает неподписанный `.ipa` и публикует его
-в релиз `latest`. Запускается на каждый пуш в `main`.
+в релиз версии (`vX.Y.Z`). Запускается на каждый пуш в `main`.
 
 ## Структура
 
