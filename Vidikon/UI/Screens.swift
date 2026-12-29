@@ -648,7 +648,7 @@ struct LoginView: View {
                     LinearGradient(
                         colors: [
                             VidikonPalette.headerBlue,
-                            VidikonPalette.primary,
+                            VidikonPalette.headerBlue,
                             VidikonPalette.headerBlueLight,
                         ],
                         startPoint: .top,
