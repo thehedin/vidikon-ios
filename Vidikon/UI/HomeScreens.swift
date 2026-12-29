@@ -1065,24 +1065,29 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
     /// показывает alert/confirm/prompt: без этих методов window.confirm() в
     /// форме поддержки молча возвращал false, и отправка «зависала».
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        let done = JavaScriptAlertCompletion(completionHandler)
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler() })
-        present(alert: alert, from: webView)
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in done.fire() })
+        JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: true)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        let done = JavaScriptAlertCompletion { completionHandler(false) }
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(true) })
-        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(false) })
-        present(alert: alert, from: webView)
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in done.resolve { completionHandler(true) } })
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in done.fire() })
+        JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: true)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let done = JavaScriptAlertCompletion { completionHandler(nil) }
         let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
         alert.addTextField { $0.text = defaultText }
-        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(alert.textFields?.first?.text) })
-        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(nil) })
-        present(alert: alert, from: webView)
+        alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in
+            done.resolve { completionHandler(alert.textFields?.first?.text) }
+        })
+        alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in done.fire() })
+        JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: true)
     }
 
     /// window.open() и target="_blank" (например, чат-виджет поддержки и
@@ -1102,28 +1107,6 @@ final class SupportWebViewHost: NSObject, ObservableObject, WKNavigationDelegate
         decisionHandler(origin.host.lowercased() == "vidikon.tv" ? .grant : .deny)
     }
 
-    private func present(alert: UIAlertController, from view: WKWebView) {
-        var host: UIViewController? = view.findViewController()
-            ?? UIApplication.shared.connectedScenes
-                .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
-                .first
-        // Поверх уже открытого диалога показываем вложенный, а не теряем его.
-        while let presented = host?.presentedViewController, presented is UIAlertController {
-            host = presented
-        }
-        host?.present(alert, animated: true)
-    }
-}
-
-private extension UIView {
-    func findViewController() -> UIViewController? {
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let viewController = current as? UIViewController { return viewController }
-            responder = current.next
-        }
-        return nil
-    }
 }
 
 struct SupportWebView: UIViewRepresentable {

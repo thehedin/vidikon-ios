@@ -232,9 +232,10 @@ private struct PaymentWebView: UIViewRepresentable {
             initiatedByFrame frame: WKFrameInfo,
             completionHandler: @escaping () -> Void
         ) {
+            let done = JavaScriptAlertCompletion(completionHandler)
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler() })
-            present(alert, from: webView)
+            alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in done.fire() })
+            JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: false)
         }
 
         func webView(
@@ -243,10 +244,11 @@ private struct PaymentWebView: UIViewRepresentable {
             initiatedByFrame frame: WKFrameInfo,
             completionHandler: @escaping (Bool) -> Void
         ) {
+            let done = JavaScriptAlertCompletion { completionHandler(false) }
             let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in completionHandler(true) })
-            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(false) })
-            present(alert, from: webView)
+            alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in done.resolve { completionHandler(true) } })
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in done.fire() })
+            JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: false)
         }
 
         func webView(
@@ -255,19 +257,14 @@ private struct PaymentWebView: UIViewRepresentable {
             initiatedByFrame frame: WKFrameInfo,
             completionHandler: @escaping (String?) -> Void
         ) {
+            let done = JavaScriptAlertCompletion { completionHandler(nil) }
             let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
             alert.addTextField { field in field.placeholder = prompt }
             alert.addAction(UIAlertAction(title: "ОК", style: .default) { _ in
-                completionHandler(alert.textFields?.first?.text)
+                done.resolve { completionHandler(alert.textFields?.first?.text) }
             })
-            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in completionHandler(nil) })
-            present(alert, from: webView)
-        }
-
-        private func present(_ alert: UIAlertController, from view: WKWebView) {
-            var root = view.window?.rootViewController
-            while let next = root?.presentedViewController { root = next }
-            root?.present(alert, animated: true)
+            alert.addAction(UIAlertAction(title: "Отмена", style: .cancel) { _ in done.fire() })
+            JavaScriptAlertGate.shared.present(alert, completion: done, from: webView, nestedUnderAlert: false)
         }
     }
 }

@@ -194,8 +194,16 @@ struct VidikonRoot: View {
         .tint(VidikonPalette.primary)
         .environment(\.calendar, moscowCabinetCalendar())
         .environment(\.timeZone, moscowTimeZone())
-        .onAppear { model.initialize() }
+        .onAppear {
+            model.initialize()
+            JavaScriptAlertGate.shared.setAllowed(
+                !lock.isLocked && !model.security.corrupted && scenePhase == .active
+            )
+        }
         .onChange(of: scenePhase) { phase in
+            JavaScriptAlertGate.shared.setAllowed(
+                !lock.isLocked && !model.security.corrupted && phase == .active
+            )
             if pinLockShouldEngageOnSceneChange(
                 sceneActive: phase == .active,
                 pinEnabled: model.security.enabled,
@@ -204,7 +212,15 @@ struct VidikonRoot: View {
                 lock.lock()
             }
         }
+        .onChange(of: lock.isLocked) { locked in
+            JavaScriptAlertGate.shared.setAllowed(
+                !locked && !model.security.corrupted && scenePhase == .active
+            )
+        }
         .onChange(of: model.security.enabled) { enabled in
+            JavaScriptAlertGate.shared.setAllowed(
+                !lock.isLocked && !model.security.corrupted && scenePhase == .active
+            )
             if !enabled && !model.security.corrupted {
                 lock.unlock()
             } else if pinLockShouldEngageOnSceneChange(
@@ -216,6 +232,9 @@ struct VidikonRoot: View {
             }
         }
         .onChange(of: model.security.corrupted) { corrupted in
+            JavaScriptAlertGate.shared.setAllowed(
+                !lock.isLocked && !corrupted && scenePhase == .active
+            )
             // Повторное чтение после сбоя: защиты нет — снимаем замок, иначе
             // останется LockScreen без валидного PIN.
             if !corrupted && !model.security.enabled { lock.unlock() }
@@ -986,6 +1005,112 @@ private struct DismissWhenLocked: ViewModifier {
             .onAppear { if shouldDismiss { reset() } }
             .onChange(of: lock.isLocked) { locked in if locked { reset() } }
             .onChange(of: scenePhase) { phase in if phase != .active { reset() } }
+    }
+}
+
+/// Один раз завершает JS-обработчик WKWebView: повторный вызов недопустим.
+final class JavaScriptAlertCompletion {
+    private var handler: (() -> Void)?
+    private var cleanup: (() -> Void)?
+    init(_ handler: @escaping () -> Void) { self.handler = handler }
+
+    func setCleanup(_ action: @escaping () -> Void) { cleanup = action }
+
+    /// Завершает обработчик выбранным исходом кнопки; при закрытии диалога
+    /// замком вызывается `fire()` и отменяет запрос.
+    func resolve(_ chosen: @escaping () -> Void) {
+        guard handler != nil else { return }
+        handler = chosen
+        fire()
+    }
+
+    func fire() {
+        let pending = handler
+        let done = cleanup
+        handler = nil
+        cleanup = nil
+        pending?()
+        done?()
+    }
+}
+
+private struct WeakAlertController {
+    weak var controller: UIAlertController?
+}
+
+/// WKWebView показывает alert/confirm/prompt через UIAlertController в
+/// отдельном окне — поверх SwiftUI-замка и privacy-заставки. Единый шлюз
+/// запрещает показ при замке/неактивной сцене и закрывает уже открытый
+/// диалог, завершая JS-обработчик отменой.
+final class JavaScriptAlertGate {
+    static let shared = JavaScriptAlertGate()
+
+    private var allowed = true
+    private var completions: [UUID: JavaScriptAlertCompletion] = [:]
+    private var presented: [WeakAlertController] = []
+
+    func setAllowed(_ allowed: Bool) {
+        guard self.allowed != allowed else { return }
+        self.allowed = allowed
+        guard !allowed else { return }
+        let pending = Array(completions.values)
+        completions.removeAll()
+        let visible = presented.compactMap { $0.controller }
+        presented.removeAll()
+        for alert in visible {
+            alert.presentingViewController?.dismiss(animated: false, completion: nil)
+        }
+        for completion in pending { completion.fire() }
+    }
+
+    func present(
+        _ alert: UIAlertController,
+        completion: JavaScriptAlertCompletion,
+        from view: WKWebView,
+        nestedUnderAlert: Bool
+    ) {
+        guard allowed else {
+            completion.fire()
+            return
+        }
+        var host: UIViewController?
+        if nestedUnderAlert {
+            host = view.findViewController()
+                ?? UIApplication.shared.connectedScenes
+                    .compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }
+                    .first
+            while let shown = host?.presentedViewController, shown is UIAlertController {
+                host = shown
+            }
+        } else {
+            host = view.window?.rootViewController
+            while let shown = host?.presentedViewController { host = shown }
+        }
+        guard let host else {
+            completion.fire()
+            return
+        }
+        let id = UUID()
+        completions[id] = completion
+        completion.setCleanup { [weak self] in self?.completions.removeValue(forKey: id) }
+        presented.append(WeakAlertController(controller: alert))
+        host.present(alert, animated: true) { [weak self] in
+            // Замок мог встать между проверкой и показом — закрываем сразу.
+            if self?.allowed == false {
+                alert.presentingViewController?.dismiss(animated: false, completion: nil)
+            }
+        }
+    }
+}
+
+private extension UIView {
+    func findViewController() -> UIViewController? {
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let viewController = current as? UIViewController { return viewController }
+            responder = current.next
+        }
+        return nil
     }
 }
 
