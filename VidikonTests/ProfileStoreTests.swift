@@ -179,12 +179,17 @@ final class ProfileStoreTests: XCTestCase {
     /// пользователь видит ошибку и сохраняет последний известный снимок.
     func testPartialClearKeepsLastKnownProfiles() {
         XCTAssertNotNil(added(login: "survivor", password: "p"))
+        let healthy = memory.raw(ProfileStore.stateAccount)
+        XCTAssertNotNil(healthy)
         memory.failDeleteAccount = ProfileStore.backupAccount
         XCTAssertFalse(store.clear())
         XCTAssertEqual(store.stateIfReadable()?.profiles.map(\.login), ["survivor"])
-        XCTAssertNil(memory.raw(ProfileStore.stateAccount))
+        // Основной blob удаляется последним: при неуспешной очистке копий
+        // он остаётся нетронутым, а не заменяется пустым damaged-списком.
+        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), healthy)
         memory.failDeleteAccount = nil
         XCTAssertTrue(store.clear())
+        XCTAssertNil(memory.raw(ProfileStore.stateAccount))
         XCTAssertEqual(store.stateIfReadable()?.profiles, [])
     }
 
