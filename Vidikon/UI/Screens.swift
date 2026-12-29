@@ -196,14 +196,22 @@ struct VidikonRoot: View {
         .environment(\.timeZone, moscowTimeZone())
         .onAppear { model.initialize() }
         .onChange(of: scenePhase) { phase in
-            if phase != .active, model.security.enabled, !model.security.corrupted {
+            if pinLockShouldEngageOnSceneChange(
+                sceneActive: phase == .active,
+                pinEnabled: model.security.enabled,
+                corrupted: model.security.corrupted
+            ) {
                 lock.lock()
             }
         }
         .onChange(of: model.security.enabled) { enabled in
             if !enabled && !model.security.corrupted {
                 lock.unlock()
-            } else if enabled && !model.security.corrupted && scenePhase != .active {
+            } else if pinLockShouldEngageOnSceneChange(
+                sceneActive: scenePhase == .active,
+                pinEnabled: enabled,
+                corrupted: model.security.corrupted
+            ) {
                 lock.lock()
             }
         }

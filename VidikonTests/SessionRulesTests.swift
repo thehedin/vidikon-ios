@@ -129,6 +129,31 @@ final class SessionRulesTests: XCTestCase {
         XCTAssertFalse(lock.isLocked)
     }
 
+    /// Уход в фон при включённом PIN ставит замок сразу; при выключенном PIN
+    /// или повреждённой защите повторной блокировки нет.
+    func testBackgroundSceneRelocksOnlyWithHealthyPin() {
+        XCTAssertTrue(pinLockShouldEngageOnSceneChange(
+            sceneActive: false, pinEnabled: true, corrupted: false
+        ))
+        XCTAssertFalse(pinLockShouldEngageOnSceneChange(
+            sceneActive: true, pinEnabled: true, corrupted: false
+        ))
+        XCTAssertFalse(pinLockShouldEngageOnSceneChange(
+            sceneActive: false, pinEnabled: false, corrupted: false
+        ))
+        XCTAssertFalse(pinLockShouldEngageOnSceneChange(
+            sceneActive: false, pinEnabled: true, corrupted: true
+        ))
+
+        let lock = AppLock(pinEnabled: true)
+        lock.unlock()
+        XCTAssertFalse(lock.isLocked)
+        if pinLockShouldEngageOnSceneChange(sceneActive: false, pinEnabled: true, corrupted: false) {
+            lock.lock()
+        }
+        XCTAssertTrue(lock.isLocked)
+    }
+
     /// Два клиента входят одновременно: отказ одного не должен закрыть сессию другого.
     func testTwoClientsReauthenticateIndependently() async {
         let gate = SessionGate()

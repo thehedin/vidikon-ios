@@ -2,7 +2,7 @@ import Combine
 import Foundation
 import LocalAuthentication
 
-/// Замок только на текущий сеанс: вход в фон не запирает снова и не сбивает неудачу.
+/// Замок ставится при старте и повторно при уходе сцены в фон, если включён PIN.
 final class AppLock: ObservableObject {
     @Published private(set) var isLocked: Bool
 
@@ -28,6 +28,17 @@ final class AppLock: ObservableObject {
     func lock() {
         isLocked = true
     }
+}
+
+/// Повторная блокировка при уходе сцены с переднего плана: требуется только
+/// при включённом PIN и исправной защите (повреждённая защита показывается
+/// отдельным экраном восстановления, а не PIN-замком).
+func pinLockShouldEngageOnSceneChange(
+    sceneActive: Bool,
+    pinEnabled: Bool,
+    corrupted: Bool
+) -> Bool {
+    !sceneActive && pinEnabled && !corrupted
 }
 
 enum BiometricAuth {

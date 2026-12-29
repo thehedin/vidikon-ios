@@ -77,6 +77,30 @@ final class Wave5D8FixesTests: XCTestCase {
         ))
     }
 
+    /// Пока открыт шлюз оплаты, deep-link не меняет вкладку, абонента
+    /// и не съедает заявку; автовозврат в приложение не проверяет зачисление.
+    func testDeepLinkWaitsWhilePaymentGatewayOpen() {
+        XCTAssertFalse(notificationDeepLinkIsReady(
+            locked: false,
+            pendingToken: nil,
+            profilesLoaded: true,
+            sessionBusy: false,
+            autoLoggingIn: false,
+            paymentGatewayOpen: true
+        ))
+        XCTAssertFalse(notificationDeepLinkMayApply(ready: true, locked: false, paymentGatewayOpen: true))
+        XCTAssertFalse(notificationTabMayApply(paymentGatewayOpen: true))
+        XCTAssertFalse(profileSwitchMayStartNow(paymentGatewayOpen: true))
+        XCTAssertFalse(startProfileMayRun(paymentGatewayOpen: true))
+        XCTAssertFalse(appResumeMayCheckCredit(
+            profileBusy: false, notificationOpenPending: false, paymentGatewayOpen: true
+        ))
+        XCTAssertTrue(notificationTabMayApply(paymentGatewayOpen: false))
+        XCTAssertTrue(appResumeMayCheckCredit(
+            profileBusy: false, notificationOpenPending: false, paymentGatewayOpen: false
+        ))
+    }
+
     func testWipeCancelsConnectTask() {
         XCTAssertTrue(wipeClearsConnectTask())
         XCTAssertTrue(connectWorkStillCurrent(captured: 4, current: 4))

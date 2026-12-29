@@ -4,8 +4,12 @@ import XCTest
 /// Память вместо Keychain: без подписи симулятор Keychain в unit-тестах недоступен.
 private final class MemoryProfileBlobStorage: ProfileBlobStorage {
     private var items: [String: Data] = [:]
+    /// Симулирует частичный сбой Keychain на конкретной операции/аккаунте.
+    var failWriteAccount: String?
+    var failDeleteAccount: String?
 
     func write(account: String, data: Data) -> Bool {
+        if failWriteAccount == account { return false }
         items[account] = data
         return true
     }
@@ -16,6 +20,7 @@ private final class MemoryProfileBlobStorage: ProfileBlobStorage {
     }
 
     func delete(account: String) -> Bool {
+        if failDeleteAccount == account { return false }
         items.removeValue(forKey: account)
         return true
     }
@@ -168,6 +173,58 @@ final class ProfileStoreTests: XCTestCase {
         XCTAssertTrue(store.saveRescueCopy())
         XCTAssertEqual(memory.raw(ProfileStore.rescueAccount), raw)
         XCTAssertEqual(memory.raw(ProfileStore.stateAccount), raw)
+    }
+
+    /// Частичное удаление не должно сообщать об успехе и затирать lastKnown:
+    /// пользователь видит ошибку и сохраняет последний известный снимок.
+    func testPartialClearKeepsLastKnownProfiles() {
+        XCTAssertNotNil(added(login: "survivor", password: "p"))
+        memory.failDeleteAccount = ProfileStore.backupAccount
+        XCTAssertFalse(store.clear())
+        XCTAssertEqual(store.stateIfReadable()?.profiles.map(\.login), ["survivor"])
+        XCTAssertNil(memory.raw(ProfileStore.stateAccount))
+        memory.failDeleteAccount = nil
+        XCTAssertTrue(store.clear())
+        XCTAssertEqual(store.stateIfReadable()?.profiles, [])
+    }
+
+    /// При испорченном backup откат идёт к rescue, а не закрепляет порчу.
+    func testRollbackFallsBackToRescueWhenBackupIsCorrupted() {
+        XCTAssertNotNil(added(login: "first", password: "p1"))
+        let healthy = memory.raw(ProfileStore.stateAccount)
+        XCTAssertNotNil(healthy)
+        memory.put(healthy!, account: ProfileStore.rescueAccount)
+        memory.put("{broken-backup", account: ProfileStore.backupAccount)
+        memory.put("{broken-main", account: ProfileStore.stateAccount)
+
+        let restored = store.rollbackToBackup()
+        XCTAssertEqual(restored?.damaged, false)
+        XCTAssertEqual(restored?.state.profiles.map(\.login), ["first"])
+        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), healthy)
+    }
+
+    /// Сбой записи backup откатывает main к предыдущему blob: пара main+backup
+    /// не расходится, и откат остаётся возможным.
+    func testFailedBackupWriteRollsBackMain() {
+        XCTAssertNotNil(added(login: "first", password: "p1"))
+        let healthy = memory.raw(ProfileStore.stateAccount)
+        memory.failWriteAccount = ProfileStore.backupAccount
+        switch store.add(login: "second", password: "p2") {
+        case .storageError:
+            break
+        default:
+            XCTFail("Сбой записи backup должен вернуть storageError")
+        }
+        memory.failWriteAccount = nil
+        XCTAssertEqual(memory.raw(ProfileStore.stateAccount), healthy)
+        XCTAssertEqual(store.load()?.state.profiles.map(\.login), ["first"])
+        switch store.add(login: "second", password: "p2") {
+        case .added:
+            break
+        default:
+            XCTFail("После отката запись должна быть доступна")
+        }
+        XCTAssertEqual(ProfileCodec.inspect(memory.raw(ProfileStore.backupAccount)).state.profiles.map(\.login), ["first"])
     }
 
     private func added(login: String, password: String) -> Profile? {
