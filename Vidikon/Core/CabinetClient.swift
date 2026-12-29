@@ -369,8 +369,8 @@ final class CabinetClient {
         let promised = try await fetch(historyURL("/api.php?r=payment/promisedhistory", from: from, to: to))
         if looksLikeLogin(promised) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(promised)
-        let items = parsePayments(history.html)
-        let promisedItems = parsePayments(promised.html)
+        let items = try parsePayments(history.html)
+        let promisedItems = try parsePayments(promised.html)
         if items.isEmpty, let message = errorText(history.html) {
             throw CabinetFailure(message: message)
         }
@@ -391,7 +391,7 @@ final class CabinetClient {
         let history = try await fetch("/api.php?r=payment/history")
         if looksLikeLogin(history) { throw SessionExpiredError() }
         try await ensureNotPasswordChange(history)
-        let items = parsePayments(history.html)
+        let items = try parsePayments(history.html)
         if items.isEmpty, let message = errorText(history.html) {
             throw CabinetFailure(message: message)
         }
@@ -898,23 +898,25 @@ final class CabinetClient {
         if let agrmid = meta.agrmid {
             try writeAgreementId(agrmid, stamp: stamp)
         }
-        let accounts: [ServiceAccount]
-        if let url = meta.url, let crf = meta.crf, let agrmid = meta.agrmid {
-            let grid = try await submit(
-                url,
-                fields: [
-                    ("agrmid", agrmid),
-                    ("YII_CSRF_TOKEN", crf),
-                ],
-                referer: CabinetEndpoint.baseURL + "/api.php?r=account/index",
-                ajax: true
+        // Нет ссылки на услуги (url/crf/agrmid) — неполный dashboard, а не
+        // «услуг нет»: баланс с пустым списком ломал тариф/блокировку.
+        guard let url = meta.url, let crf = meta.crf, let agrmid = meta.agrmid else {
+            throw CabinetFailure(
+                message: errorText(indexHTML) ?? "Не удалось загрузить список услуг кабинета"
             )
-            if looksLikeLogin(grid) { throw SessionExpiredError() }
-            try await ensureNotPasswordChange(grid)
-            accounts = try parseVgroups(grid.html)
-        } else {
-            accounts = []
         }
+        let grid = try await submit(
+            url,
+            fields: [
+                ("agrmid", agrmid),
+                ("YII_CSRF_TOKEN", crf),
+            ],
+            referer: CabinetEndpoint.baseURL + "/api.php?r=account/index",
+            ajax: true
+        )
+        if looksLikeLogin(grid) { throw SessionExpiredError() }
+        try await ensureNotPasswordChange(grid)
+        let accounts = try parseVgroups(grid.html)
         return Dashboard(balance: parseBalance(indexHTML) ?? BalanceResponse(), accounts: accounts)
     }
 

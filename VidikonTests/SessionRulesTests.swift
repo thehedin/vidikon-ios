@@ -118,6 +118,12 @@ final class SessionRulesTests: XCTestCase {
         XCTAssertFalse(pinCalled)
     }
 
+    func testProfileCacheIsDiscardedAfterWipeEpoch() {
+        XCTAssertTrue(profileLastKnownCacheIsValid(capturedEpoch: 3, currentEpoch: 3, wipePending: false))
+        XCTAssertFalse(profileLastKnownCacheIsValid(capturedEpoch: 3, currentEpoch: 3, wipePending: true))
+        XCTAssertFalse(profileLastKnownCacheIsValid(capturedEpoch: 3, currentEpoch: 4, wipePending: false))
+    }
+
     /// Замок живёт до выхода: холодный старт ставит замок, разблокировка
     /// снимает, а сам замок никаких сцен-фаз не хранит (повторной блокировки нет).
     func testColdStartDoesNotRelock() {

@@ -440,8 +440,12 @@ private let paymentColumns: [String: String] = [
     "Кто оформил": "operator",
 ]
 
-func parsePayments(_ html: String) -> [Payment] {
-    guard let table = Soup.parse(html)?.first("table.panel-grid.panel-grid-statistics") else { return [] }
+func parsePayments(_ html: String) throws -> [Payment] {
+    // Страница 200 без таблицы истории — сбой выдачи кабинета, а не пустой
+    // список платежей: пустой успех скрывал бы ошибку от пользователя.
+    guard let table = Soup.parse(html)?.first("table.panel-grid.panel-grid-statistics") else {
+        throw CabinetFailure(message: errorText(html) ?? "Не удалось загрузить историю платежей")
+    }
     let headers = table.sel("thead th").map {
         $0.textValue().replacingOccurrences(of: "\u{00a0}", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)

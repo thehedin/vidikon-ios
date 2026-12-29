@@ -90,10 +90,16 @@ func wipeUserMessage(_ outcome: WipeOutcome) -> String? {
 
 final class WipeService {
     private let legacy = LegacyCredentialStore()
-    private let profiles = ProfileStore()
+    private let profiles: ProfileStore
     private let notifications = NotificationStateStore()
     private let pin = PinStore()
     private let engine = NotificationEngine()
+
+    /// Один экземпляр хранилища с моделью: иначе wipe чистит кэш lastKnown
+    /// своего экземпляра, а модель при сбое Keychain вернёт стёртых абонентов.
+    init(profiles: ProfileStore = ProfileStore()) {
+        self.profiles = profiles
+    }
 
     func wipe() -> WipeOutcome {
         performWipe(makeActions(mark: true))

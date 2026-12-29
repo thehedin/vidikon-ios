@@ -122,7 +122,9 @@ struct VidikonRoot: View {
                     ProfileDamageView()
                 } else if model.state.token == nil {
                     StartFlowView()
-                } else if model.greetingActive {
+                // Приветствие не стартует под PIN: иначе анимация досрочно
+                // вызовет dismissGreeting, и после разблокировки имя не покажется.
+                } else if model.greetingActive && !lock.isLocked && !model.security.corrupted {
                     // Под приветствием остаётся фон предыдущего экрана: логин
                     // при ручном входе, брендовый сплэш при автовходе —
                     // круг-приветствие раскрывается прямо поверх него.

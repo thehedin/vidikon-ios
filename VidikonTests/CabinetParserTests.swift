@@ -51,7 +51,7 @@ final class CabinetParserTests: XCTestCase {
     }
 
     func testParsesPromisedHistoryDetails() throws {
-        let items = parsePayments(try Fixtures.html("section_payment_promisedhistory_live"))
+        let items = try parsePayments(Fixtures.html("section_payment_promisedhistory_live"))
         XCTAssertEqual(items.count, 1)
         XCTAssertEqual(items[0].validUntil, "25 ноября 2026 22:24")
         XCTAssertTrue(items[0].fee?.contains("0,00") == true)
@@ -60,9 +60,27 @@ final class CabinetParserTests: XCTestCase {
     }
 
     func testParsesFilteredHistory() throws {
-        let items = parsePayments(try Fixtures.html("payment_history_filtered"))
+        let items = try parsePayments(Fixtures.html("payment_history_filtered"))
         XCTAssertEqual(items.count, 4)
         XCTAssertTrue(items.allSatisfy { $0.contract == "000000" })
+    }
+
+    func testHistoryPageWithoutTableIsAFailure() {
+        var plainMessage: String?
+        do {
+            _ = try parsePayments("<html><body>Платежей не найдено</body></html>")
+        } catch let failure as CabinetFailure {
+            plainMessage = failure.message
+        } catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertEqual(plainMessage, "Не удалось загрузить историю платежей")
+
+        var alertMessage: String?
+        do {
+            _ = try parsePayments("<html><body><div class=\"alert-error\">Сбой кабинета</div></body></html>")
+        } catch let failure as CabinetFailure {
+            alertMessage = failure.message
+        } catch { XCTFail("Unexpected error: \(error)") }
+        XCTAssertEqual(alertMessage, "Сбой кабинета")
     }
 
     func testUsesSiteMessageWhenPromisedAlreadyMade() throws {

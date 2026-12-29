@@ -2328,7 +2328,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             startupTask?.cancel()
             startupTask = nil
         }
-        let outcome = WipeService().wipe()
+        let outcome = WipeService(profiles: profiles).wipe()
         vkTask?.cancel()
         if wipeClearsNewsTask() { vkTask = nil }
         // Иначе доработавшая заявка на подключение запишет улицы и busy
@@ -2922,14 +2922,27 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     private func startNews() {
         if vkTask != nil { return }
+        let generation = self.generation
         vkTask = Task {
             while !Task.isCancelled {
                 do {
                     let posts = try await VkClient().latestPosts()
+                    // Wipe или потеря сессии подняли поколение: после await
+                    // устаревшая лента не должна вернуться в пустое состояние.
+                    guard sessionOpStillCurrent(
+                        captured: generation,
+                        current: self.generation,
+                        cancelled: Task.isCancelled
+                    ) else { return }
                     if !posts.isEmpty { state.vkPosts = posts }
                 } catch is CancellationError {
                     return
                 } catch {}
+                guard sessionOpStillCurrent(
+                    captured: generation,
+                    current: self.generation,
+                    cancelled: Task.isCancelled
+                ) else { return }
                 state.vkLoaded = true
                 try? await Task.sleep(nanoseconds: 15 * 60 * 1_000_000_000)
             }

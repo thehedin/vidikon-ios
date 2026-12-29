@@ -31,6 +31,16 @@ enum ProfileMutationEpoch {
     }
 }
 
+/// Кэш последнего успешного снимка действителен, только пока не начался wipe
+/// и поколение записей профилей не сменилось (иначе он вернёт стёртых абонентов).
+func profileLastKnownCacheIsValid(
+    capturedEpoch: Int,
+    currentEpoch: Int,
+    wipePending: Bool
+) -> Bool {
+    !wipePending && capturedEpoch == currentEpoch
+}
+
 /// Легаси-миграцию пишем только если wipe не начинался и не закончился.
 func legacyMigrationMayWrite(wipePending: Bool, capturedGeneration: Int, currentGeneration: Int) -> Bool {
     !wipePending && capturedGeneration == currentGeneration
@@ -177,13 +187,16 @@ final class ProfileStore {
     private let backupAccount = ProfileStore.backupAccount
     private let rescueAccount = ProfileStore.rescueAccount
     private var lastKnown: ProfileState?
+    private var lastKnownEpoch: Int
 
     init(service: String = ProfileStore.service) {
         self.storage = KeychainProfileBlobStorage(service: service)
+        self.lastKnownEpoch = ProfileMutationEpoch.snapshot()
     }
 
     init(storage: ProfileBlobStorage) {
         self.storage = storage
+        self.lastKnownEpoch = ProfileMutationEpoch.snapshot()
     }
 
     /// Keychain не прочитался: для UI это тоже повреждение, а не пустой список.
@@ -199,8 +212,14 @@ final class ProfileStore {
         defer { VidikonLocks.profiles.unlock() }
         if let loaded = readLoad() {
             lastKnown = loaded.state
+            lastKnownEpoch = ProfileMutationEpoch.currentLocked()
             return loaded.state
         }
+        guard profileLastKnownCacheIsValid(
+            capturedEpoch: lastKnownEpoch,
+            currentEpoch: ProfileMutationEpoch.currentLocked(),
+            wipePending: WipeState.isPending()
+        ) else { return nil }
         return lastKnown
     }
 
@@ -215,6 +234,7 @@ final class ProfileStore {
         defer { VidikonLocks.profiles.unlock() }
         guard let loaded = readLoad() else { return nil }
         lastKnown = loaded.state
+        lastKnownEpoch = ProfileMutationEpoch.currentLocked()
         return loaded
     }
 
@@ -315,7 +335,10 @@ final class ProfileStore {
         // он остаётся, а stateIfReadable() не скатывается в пустой damaged.
         guard backupDeleted && rescueDeleted else { return false }
         let deleted = storage.delete(account: account)
-        if deleted { lastKnown = ProfileState() }
+        if deleted {
+            lastKnown = ProfileState()
+            lastKnownEpoch = ProfileMutationEpoch.currentLocked()
+        }
         return deleted
     }
 
