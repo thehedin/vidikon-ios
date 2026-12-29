@@ -56,7 +56,7 @@ struct PaymentGatewayScreen: View {
             }
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
-            .background(VidikonPalette.primary)
+            .background(VidikonPalette.headerBlue)
             if loading {
                 HStack {
                     Spacer()
