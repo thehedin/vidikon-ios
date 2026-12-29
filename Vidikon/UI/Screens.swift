@@ -2,6 +2,7 @@ import LocalAuthentication
 import ObjectiveC
 import SwiftUI
 import UIKit
+import WebKit
 
 enum VidikonPalette {
     // Фирменная схема: синий Видикон #00A0E0, светло-серый фон и белые
@@ -472,6 +473,9 @@ struct LockScreen: View {
             busy = false
             pin = ""
             if ok {
+                // Проверка PIN могла завершиться после ухода сцены в фон:
+                // снимаем замок только пока приложение в переднем плане.
+                guard scenePhase == .active else { return }
                 lock.unlock()
             } else if wait > 0 {
                 // Честно объясняем паузу: иначе верный PIN выглядит «неверным».
@@ -483,7 +487,11 @@ struct LockScreen: View {
     }
 
     private func tryBiometric() async {
-        if await BiometricAuth.evaluate() { lock.unlock() }
+        // Face ID мог завершиться после ухода сцены в фон: замок снимаем
+        // только при активной сцене.
+        if await BiometricAuth.evaluate(), scenePhase == .active {
+            lock.unlock()
+        }
     }
 }
 
@@ -1095,9 +1103,11 @@ final class JavaScriptAlertGate {
         completion.setCleanup { [weak self] in self?.completions.removeValue(forKey: id) }
         presented.append(WeakAlertController(controller: alert))
         host.present(alert, animated: true) { [weak self] in
-            // Замок мог встать между проверкой и показом — закрываем сразу.
+            // Замок мог встать между проверкой и показом — закрываем сразу
+            // и один раз завершаем JS-обработчик отменой.
             if self?.allowed == false {
                 alert.presentingViewController?.dismiss(animated: false, completion: nil)
+                completion.fire()
             }
         }
     }
