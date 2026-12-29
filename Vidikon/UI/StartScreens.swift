@@ -653,6 +653,10 @@ struct ConnectionCheckView: View {
                 onSelect: { building = $0 },
             )
         }
+        .dismissWhenLocked {
+            streetPickerShown = false
+            buildingPickerShown = false
+        }
     }
 }
 

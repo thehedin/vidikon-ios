@@ -356,6 +356,18 @@ struct LockScreen: View {
     @State private var prompted = false
     @State private var biometricReady = false
 
+    /// Запрос биометрии запускается один раз за активный показ замка:
+    /// в фоне его показывать нельзя, а при возврате в передний план
+    /// identity меняется и `task(id:)` перезапускает запрос.
+    private var biometricTaskID: String {
+        [
+            model.security.enabled ? "1" : "0",
+            model.security.biometricEnabled ? "1" : "0",
+            model.security.corrupted ? "1" : "0",
+            scenePhase == .active ? "active" : "background",
+        ].joined(separator: "|")
+    }
+
     var body: some View {
         // При крупном шрифте кнопки и подписи не помещаются — экран прокручивается,
         // как остальные (см. LockContent в Android-версии).
@@ -396,7 +408,15 @@ struct LockScreen: View {
         } message: {
             Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
         }
-        .task(id: model.security) {
+        .onChange(of: scenePhase) { phase in
+            if phase != .active {
+                confirmWipe = false
+                // Уход в фон отменяет незавершённый запрос и разрешает
+                // повторить его при возврате (см. biometricTaskID).
+                prompted = false
+            }
+        }
+        .task(id: biometricTaskID) {
             // Замок виден и до загрузки настроек безопасности: ждём их в
             // task(id:) — он перезапускается, когда настройки доезжают.
             // Проверяем биометрию в рантайме, как Android (canAuthenticate):
@@ -410,7 +430,7 @@ struct LockScreen: View {
             biometricReady = model.security.biometricEnabled
                 && context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
             // Биометрия — вход по умолчанию: запрос показываем сразу при
-            // появлении замка, один раз за показ экрана.
+            // появлении замка, один раз за активный показ экрана.
             guard biometricReady, !prompted else { return }
             prompted = true
             await tryBiometric()
@@ -450,6 +470,7 @@ struct LockScreen: View {
 
 struct CorruptedProtectionView: View {
     @EnvironmentObject private var model: VidikonModel
+    @Environment(\.scenePhase) private var scenePhase
     @State private var confirm = false
 
     var body: some View {
@@ -479,6 +500,7 @@ struct CorruptedProtectionView: View {
         } message: {
             Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
         }
+        .onChange(of: scenePhase) { phase in if phase != .active { confirm = false } }
     }
 }
 
@@ -577,6 +599,10 @@ struct ProfileDamageView: View {
             Button("Отмена", role: .cancel) {}
         } message: {
             Text("Все сохранённые абоненты, пароли и настройки уведомлений будут удалены.")
+        }
+        .dismissWhenLocked {
+            confirmContinue = false
+            confirmReset = false
         }
     }
 }
@@ -936,6 +962,30 @@ extension String {
 extension View {
     func accessibilityViewIsModal(_ modal: Bool) -> some View {
         background(AccessibilityViewIsModalBridge(isModal: modal))
+    }
+
+    /// Системные листы и диалоги живут в отдельных окнах и не закрываются
+    /// privacy-заставкой вместе с кабинетом: сбрасываем их presentation-флаги,
+    /// когда встаёт замок или сцена уходит в фон.
+    func dismissWhenLocked(_ reset: @escaping () -> Void) -> some View {
+        modifier(DismissWhenLocked(reset: reset))
+    }
+}
+
+private struct DismissWhenLocked: ViewModifier {
+    @EnvironmentObject private var lock: AppLock
+    @Environment(\.scenePhase) private var scenePhase
+    let reset: () -> Void
+
+    private var shouldDismiss: Bool {
+        lock.isLocked || scenePhase != .active
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { if shouldDismiss { reset() } }
+            .onChange(of: lock.isLocked) { locked in if locked { reset() } }
+            .onChange(of: scenePhase) { phase in if phase != .active { reset() } }
     }
 }
 

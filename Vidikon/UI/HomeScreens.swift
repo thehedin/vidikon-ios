@@ -122,6 +122,11 @@ struct HomeView: View {
                 style: cabinetWantsLightStatusBar ? .lightContent : .default
             )
         }
+        .dismissWhenLocked {
+            confirmLogout = false
+            pendingRemoval = nil
+            panelOpen = false
+        }
         .confirmationDialog("Выйти из всех профилей?", isPresented: $confirmLogout, titleVisibility: .visible) {
             Button("Выйти", role: .destructive) {
                 panelOpen = false

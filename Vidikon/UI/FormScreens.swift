@@ -149,6 +149,7 @@ struct DateField: View {
         .sheet(isPresented: $pickerShown) {
             DateSheet(initial: date) { date = $0 }
         }
+        .dismissWhenLocked { pickerShown = false }
     }
 }
 
@@ -654,6 +655,7 @@ struct VoluntaryBlockView: View {
                 Text("Договор: \(preview.agreement ?? "")\nУчётная запись: \(preview.account ?? "")\nДействует с: \(preview.from ?? "")\nДействует по: \(preview.to ?? "")")
             }
         }
+        .dismissWhenLocked { model.dismissVoluntaryPreview() }
         .onAppear { applyDefaultStart() }
         .onChange(of: model.state.voluntaryForm?.startDate) { _ in applyDefaultStart() }
     }
