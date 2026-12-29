@@ -759,7 +759,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     }
                     return
                 }
-                await applySuccess(login: login, password: password, result: result, saved: saved!)
+                guard await applySuccess(login: login, password: password, result: result, saved: saved!) else {
+                    return
+                }
                 loadAll()
             case .passwordChangeRequired(let token, let form):
                 state.loading = false
@@ -808,7 +810,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         loseSession("Пароль изменён, но не удалось сохранить профиль. Войдите снова.")
                     } else {
                         backup = nil
-                        await applySuccess(login: loginName, password: newPassword, result: result, saved: saved!)
+                        guard await applySuccess(
+                            login: loginName,
+                            password: newPassword,
+                            result: result,
+                            saved: saved!,
+                        ) else { return }
                         loadAll()
                     }
                 case .failure(let message, let changed):
@@ -918,6 +925,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                     if await applySuccess(login: loginName, password: password, result: result, saved: saved) {
                         loadAll()
                     } else {
+                        guard self.generation == generation else { return }
                         state.loading = false
                         state.message = "Не удалось сохранить профиль после входа"
                     }
@@ -2610,6 +2618,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
             // Пока ждали вход, могла стартовать операция со старым client:
             // её публикацию отсекаем новой эпохой до смены абонента.
             invalidateOps()
+            var applied = false
             if adding {
                 let saved = saveProfile(login: target.login, password: target.password, activate: true)
                 if saved?.activeFor(target.login) == nil {
@@ -2630,7 +2639,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 client = next
                 bindSessionGate()
                 backup = nil
-                await applySuccess(login: target.login, password: target.password, result: result, saved: saved!)
+                applied = await applySuccess(
+                    login: target.login,
+                    password: target.password,
+                    result: result,
+                    saved: saved!,
+                )
             } else {
                 guard profileSwitchMaySetActive(loginConfirmed: true),
                       profileSwitchRequiresSetActive(profiles.setActive(id: target.id)) else {
@@ -2654,8 +2668,14 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 client = next
                 bindSessionGate()
                 backup = nil
-                await applySuccess(login: target.login, password: target.password, result: result, saved: saved)
+                applied = await applySuccess(
+                    login: target.login,
+                    password: target.password,
+                    result: result,
+                    saved: saved,
+                )
             }
+            guard applied, self.generation == generation else { return self.generation }
             state.profileBusy = false
             loadAll()
         case .passwordChangeRequired(let token, let form):
