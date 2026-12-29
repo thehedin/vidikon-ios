@@ -474,8 +474,8 @@ struct LockScreen: View {
             pin = ""
             if ok {
                 // Проверка PIN могла завершиться после ухода сцены в фон:
-                // снимаем замок только пока приложение в переднем плане.
-                guard scenePhase == .active else { return }
+                // читаем живую фазу, а не копию View в замыкании.
+                guard UIApplication.shared.applicationState == .active else { return }
                 lock.unlock()
             } else if wait > 0 {
                 // Честно объясняем паузу: иначе верный PIN выглядит «неверным».
@@ -487,9 +487,9 @@ struct LockScreen: View {
     }
 
     private func tryBiometric() async {
-        // Face ID мог завершиться после ухода сцены в фон: замок снимаем
-        // только при активной сцене.
-        if await BiometricAuth.evaluate(), scenePhase == .active {
+        // Face ID мог завершиться после ухода сцены в фон: читаем живую фазу,
+        // а не устаревшую копию scenePhase.
+        if await BiometricAuth.evaluate(), UIApplication.shared.applicationState == .active {
             lock.unlock()
         }
     }

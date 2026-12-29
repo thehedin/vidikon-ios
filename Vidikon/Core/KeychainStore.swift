@@ -309,12 +309,14 @@ final class ProfileStore {
     func clear() -> Bool {
         VidikonLocks.profiles.lock()
         defer { VidikonLocks.profiles.unlock() }
-        let deleted = storage.delete(account: account)
         let backupDeleted = storage.delete(account: backupAccount)
         let rescueDeleted = storage.delete(account: rescueAccount)
-        let ok = deleted && backupDeleted && rescueDeleted
-        if ok { lastKnown = ProfileState() }
-        return ok
+        // Основной blob удаляем последним: при неуспешной очистке копий
+        // он остаётся, а stateIfReadable() не скатывается в пустой damaged.
+        guard backupDeleted && rescueDeleted else { return false }
+        let deleted = storage.delete(account: account)
+        if deleted { lastKnown = ProfileState() }
+        return deleted
     }
 
     func migrateLegacy(login: String?, password: String?, capturedGeneration: Int) -> Profile? {
