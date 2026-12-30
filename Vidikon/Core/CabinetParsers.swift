@@ -404,12 +404,11 @@ func parseVgroups(_ payload: String) throws -> [ServiceAccount] {
         throw CabinetFailure(message: "Не удалось разобрать список услуг")
     }
     guard let body = root["body"] as? [Any] else {
-        // Валидный ответ без body: пустой список услуг допустим, а ошибка
-        // VK API под ним скрывать нельзя.
+        // Ответ без body не считаем пустым списком услуг: это неполный/битый ответ.
         if root["error"] != nil {
             throw CabinetFailure(message: "Кабинет не отдал список услуг")
         }
-        return []
+        throw CabinetFailure(message: "Сервер вернул неполные данные услуг")
     }
     return body.compactMap { element in
         guard let row = element as? [String: Any] else { return nil }

@@ -199,6 +199,20 @@ final class VkClientTests: XCTestCase {
         XCTAssertTrue(posts.allSatisfy { $0.images.isEmpty })
     }
 
+    func testParsesWallPageWithOtherCacheEntriesBeforeWallGet() {
+        let html = """
+        {"apiPrefetchCache":[
+          {"method":"groups.getWallTabs","response":{"tabs":[]}},
+          {"method":"wall.get","response":{"items":[
+            {"id":18888,"date":1798445460,"text":"Новые адреса","attachments":[]}
+          ]}}
+        ]}
+        """
+        let posts = client.parseWallPosts(html, limit: 5)
+        XCTAssertEqual(posts.map(\.id), [18888])
+        XCTAssertEqual(posts.first?.text, "Новые адреса")
+    }
+
     func testSurvivesMalformedJson() {
         XCTAssertTrue(client.parseWallPosts("{not valid json", limit: 5).isEmpty)
     }

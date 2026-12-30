@@ -326,6 +326,12 @@ final class Wave3Priority2Tests: XCTestCase {
         XCTAssertEqual(decoded.state.profiles.first?.login, "user")
     }
 
+    func testVgroupsWithoutBodyIsNotTreatedAsEmptyList() {
+        XCTAssertThrowsError(try parseVgroups("{}"))
+        XCTAssertThrowsError(try parseVgroups(#"{"success":true}"#))
+        XCTAssertTrue((try? parseVgroups(#"{"body":[]}"#))?.isEmpty == true)
+    }
+
     func testBalanceFallbackSelector() {
         let html = #"<div class="balance">12,50 руб.</div>"#
         XCTAssertEqual(parseBalance(html)?.balance, "12,50")

@@ -887,7 +887,7 @@ final class CabinetClient {
         try await ensureNotPasswordChange(page)
         try abortIfSessionCleared(stamp)
         let dashboard = try await buildDashboard(page.html, stamp: stamp)
-        if dashboard.balance.balance == nil && dashboard.accounts.isEmpty {
+        if dashboard.balance.balance == nil {
             throw CabinetFailure(message: "Кабинет вернул неожиданную страницу")
         }
         return dashboard
