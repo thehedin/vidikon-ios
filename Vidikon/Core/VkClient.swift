@@ -15,34 +15,18 @@ final class VkClient {
         linkHTTP.shutdown()
     }
     private let maxBytes = 8 * 1024 * 1024
-    private let pageURL = URL(string: "https://vk.com/vidikontv?w=wall")!
-    private let wallFallbackURL = "https://vk.com/wall-39755887?own=1"
+    private let pageURL = URL(string: "https://vk.com/wall-39755887?own=1")!
     private let userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 
     func latestPosts(limit: Int = vkWallPosts) async throws -> [VkPost] {
-        do {
-            let posts = try await loadWallPosts(from: pageURL, limit: limit)
-            if !posts.isEmpty { return await resolveLinks(posts) }
-            if let fallbackURL = URL(string: wallFallbackURL),
-               let fallback = try? await loadWallPosts(from: fallbackURL, limit: limit),
-               !fallback.isEmpty {
-                return await resolveLinks(fallback)
-            }
-            return await resolveLinks(posts)
-        } catch {
-            if let fallbackURL = URL(string: wallFallbackURL),
-               let fallback = try? await loadWallPosts(from: fallbackURL, limit: limit),
-               !fallback.isEmpty {
-                return await resolveLinks(fallback)
-            }
-            throw error
-        }
+        let posts = try await loadWallPosts(limit: limit)
+        return await resolveLinks(posts)
     }
 
-    private func loadWallPosts(from url: URL, limit: Int) async throws -> [VkPost] {
+    private func loadWallPosts(limit: Int) async throws -> [VkPost] {
         let response = try await pageHTTP.send(
-            url: url,
+            url: pageURL,
             method: "GET",
             body: nil,
             headers: [
