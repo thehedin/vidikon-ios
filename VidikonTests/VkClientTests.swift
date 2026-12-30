@@ -199,6 +199,32 @@ final class VkClientTests: XCTestCase {
         XCTAssertTrue(posts.allSatisfy { $0.images.isEmpty })
     }
 
+    func testParsesWallPageFromVkRuAssignmentFormat() {
+        let html = """
+        <script>
+        window.cur.apiPrefetchCache = [
+          {"method":"groups.getWallTabs","response":{"tabs":[]}},
+          {"method":"wall.get","response":{"items":[
+            {"id":18888,"date":1798445460,"text":"Новые адреса","attachments":[]}
+          ]}}
+        ];
+        </script>
+        """
+        let posts = client.parseWallPosts(html, limit: 5)
+        XCTAssertEqual(posts.map(\.id), [18888])
+        XCTAssertTrue(vkWallGetPresent(html))
+    }
+
+    func testIgnoresJsIndexOfNoiseBeforeRealCache() {
+        let html = """
+        <script>if(n.textContent.indexOf("apiPrefetchCache"))return!0;</script>
+        <script>window.cur.apiPrefetchCache = [{"method":"wall.get","response":{"items":[
+          {"id":1,"date":1798445460,"text":"Пост","attachments":[]}
+        ]}}];</script>
+        """
+        XCTAssertEqual(client.parseWallPosts(html, limit: 5).map(\.id), [1])
+    }
+
     func testParsesWallPageWithOtherCacheEntriesBeforeWallGet() {
         let html = """
         {"apiPrefetchCache":[

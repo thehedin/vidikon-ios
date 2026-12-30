@@ -104,7 +104,6 @@ final class Wave5D6FixesTests: XCTestCase {
     }
 
     func testVkCachePresentIsNotWallGet() {
-        XCTAssertTrue(vkWallCachePresent("{\"apiPrefetchCache\":[]}"))
         XCTAssertFalse(vkWallGetPresent("{\"apiPrefetchCache\":[]}"))
         XCTAssertFalse(vkWallGetPresent(
             "{\"apiPrefetchCache\":[{\"method\":\"groups.getById\",\"response\":{\"items\":[]}}]}"

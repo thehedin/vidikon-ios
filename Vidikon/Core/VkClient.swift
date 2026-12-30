@@ -16,17 +16,32 @@ final class VkClient {
     }
     private let maxBytes = 8 * 1024 * 1024
     private let pageURL = URL(string: "https://vk.com/wall-39755887?own=1")!
+    private let fallbackPageURL = "https://vk.ru/wall-39755887?own=1"
     private let userAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 
     func latestPosts(limit: Int = vkWallPosts) async throws -> [VkPost] {
-        let posts = try await loadWallPosts(limit: limit)
-        return await resolveLinks(posts)
+        do {
+            let posts = try await loadWallPosts(from: pageURL, limit: limit)
+            return await resolveLinks(posts)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let primaryError {
+            guard let fallbackURL = URL(string: fallbackPageURL) else { throw primaryError }
+            do {
+                let fallback = try await loadWallPosts(from: fallbackURL, limit: limit)
+                return await resolveLinks(fallback)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw primaryError
+            }
+        }
     }
 
-    private func loadWallPosts(limit: Int) async throws -> [VkPost] {
+    private func loadWallPosts(from url: URL, limit: Int) async throws -> [VkPost] {
         let response = try await pageHTTP.send(
-            url: pageURL,
+            url: url,
             method: "GET",
             body: nil,
             headers: [
@@ -50,18 +65,8 @@ final class VkClient {
     }
 
     func parseWallPosts(_ html: String, limit: Int) -> [VkPost] {
-        guard let json = extractJSONObject(html, marker: "\"apiPrefetchCache\"") else { return [] }
-        let normalized = normalizeLenientJSONNumbers(json)
-        guard let data = normalized.data(using: .utf8),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let cache = root["apiPrefetchCache"] as? [Any]
-        else { return [] }
-        let wall = cache.compactMap { element -> [String: Any]? in
-            guard let object = element as? [String: Any] else { return nil }
-            guard (object["method"] as? String) == "wall.get" else { return nil }
-            return object["response"] as? [String: Any]
-        }.first
-        guard let wall, let items = wall["items"] as? [Any] else { return [] }
+        guard let wall = extractWallResponse(html) else { return [] }
+        guard let items = wall["items"] as? [Any] else { return [] }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "dd.MM.yyyy"
@@ -431,44 +436,67 @@ private func stripLeadingZeroes(_ token: String) -> String {
     return (negative ? "-" : "") + digits
 }
 
-func vkWallCachePresent(_ html: String) -> Bool {
-    extractJSONObject(html, marker: "\"apiPrefetchCache\"") != nil
-}
-
 /// В кэше есть именно wall.get с массивом items, а не любой apiPrefetchCache.
 func vkWallGetPresent(_ html: String) -> Bool {
-    guard let json = extractJSONObject(html, marker: "\"apiPrefetchCache\"") else { return false }
-    let normalized = normalizeLenientJSONNumbers(json)
-    guard let data = normalized.data(using: .utf8),
-          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let cache = root["apiPrefetchCache"] as? [Any]
-    else { return false }
-    return cache.contains { element in
-        guard let object = element as? [String: Any] else { return false }
-        guard (object["method"] as? String) == "wall.get" else { return false }
-        guard let response = object["response"] as? [String: Any] else { return false }
-        return response["items"] is [Any]
-    }
+    extractWallResponse(html) != nil
 }
 
-func extractJSONObject(_ html: String, marker: String) -> String? {
-    guard let markerRange = html.range(of: marker) else { return nil }
-    // Маркер может быть ключом без открывающей скобки: начинаем с ближайшей
-    // «{» перед ним, чтобы пробелы в ответе ВК не ломали разбор.
-    var start = markerRange.lowerBound
-    if html[start] != "{" {
-        while start > html.startIndex {
-            let previous = html.index(before: start)
-            if html[previous] == "{" {
-                start = previous
-                break
-            }
-            start = previous
+func extractWallResponse(_ html: String) -> [String: Any]? {
+    for cache in extractPrefetchCacheArrays(html) {
+        if let wall = cache.compactMap({ element -> [String: Any]? in
+            guard let object = element as? [String: Any] else { return nil }
+            guard (object["method"] as? String) == "wall.get" else { return nil }
+            return object["response"] as? [String: Any]
+        }).first, wall["items"] is [Any] {
+            return wall
         }
     }
-    guard html[start] == "{" else { return nil }
-    // Идём по Substring индексами, не копируя остаток страницы в [Character]:
-    // на 8-МБ ответе ВК массив символов съедал десятки мегабайт.
+    return nil
+}
+
+func extractPrefetchCacheArrays(_ html: String) -> [[Any]] {
+    var result: [[Any]] = []
+    var from = html.startIndex
+    let marker = "apiPrefetchCache"
+    while from < html.endIndex, let markerRange = html.range(of: marker, range: from..<html.endIndex) {
+        if let arrayStart = indexOfArrayStart(html, after: markerRange.upperBound),
+           let array = parseJSONArray(at: arrayStart, in: html) {
+            result.append(array)
+        }
+        from = markerRange.upperBound
+    }
+    return result
+}
+
+private func indexOfArrayStart(_ html: String, after markerEnd: String.Index) -> String.Index? {
+    var i = markerEnd
+    while i < html.endIndex, html[i].isWhitespace { i = html.index(after: i) }
+    guard i < html.endIndex else { return nil }
+    if html[i] == "\"" {
+        i = html.index(after: i)
+        while i < html.endIndex, html[i].isWhitespace { i = html.index(after: i) }
+        guard i < html.endIndex else { return nil }
+    }
+    let sep = html[i]
+    guard sep == ":" || sep == "=" else { return nil }
+    i = html.index(after: i)
+    while i < html.endIndex, html[i].isWhitespace { i = html.index(after: i) }
+    guard i < html.endIndex, html[i] == "[" else { return nil }
+    return i
+}
+
+private func parseJSONArray(at start: String.Index, in html: String) -> [Any]? {
+    guard let json = extractBalancedJSON(from: start, in: html, open: "[", close: "]") else { return nil }
+    let normalized = normalizeLenientJSONNumbers(json)
+    guard let data = normalized.data(using: .utf8),
+          let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+          let array = value as? [Any]
+    else { return nil }
+    return array
+}
+
+private func extractBalancedJSON(from start: String.Index, in html: String, open: Character, close: Character) -> String? {
+    guard start < html.endIndex, html[start] == open else { return nil }
     let slice = html[start...]
     var depth = 0
     var inString = false
@@ -487,19 +515,19 @@ func extractJSONObject(_ html: String, marker: String) -> String? {
             }
         } else if character == "\"" {
             inString = true
-        } else if character == "{" {
+        } else if character == open {
             depth += 1
-        } else if character == "}" {
+        } else if character == close {
             depth -= 1
             if depth == 0 {
-                end = index
+                end = slice.index(after: index)
                 break
             }
         }
         index = slice.index(after: index)
     }
-    guard depth == 0, let end else { return nil }
-    return String(slice[...end])
+    guard let end else { return nil }
+    return String(slice[..<end])
 }
 
 private struct VkParseSkip: Error {}

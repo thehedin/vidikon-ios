@@ -224,8 +224,9 @@ final class Wave4FixesTests: XCTestCase {
     }
 
     func testVkWallWithoutCacheIsAParseFailure() {
-        XCTAssertFalse(vkWallCachePresent("<html><body>empty</body></html>"))
-        XCTAssertTrue(vkWallCachePresent("{\"apiPrefetchCache\":[]}"))
+        XCTAssertFalse(vkWallGetPresent("<html><body>empty</body></html>"))
+        XCTAssertFalse(vkWallGetPresent("{\"apiPrefetchCache\":[]}"))
+        XCTAssertTrue(vkWallGetPresent("{\"apiPrefetchCache\":[{\"method\":\"wall.get\",\"response\":{\"items\":[]}}]}"))
     }
 
     func testProfileSwitchClearsDataOnlyAfterSuccessfulLogin() {
