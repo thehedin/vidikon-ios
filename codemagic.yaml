@@ -109,16 +109,18 @@ workflows:
             "" \
             "Сборка живёт 7 дней с момента подписи, затем приложение нужно установить" \
             "заново (данные сохраняются).")
-          # Неизменяемый релиз версии: существующий не перезаписываем
-          # (ни IPA, ни заметки); публикуем только новый тег.
+          # Релиз версии может уже существовать: пересоздаём его при появлении
+          # нового IPA, чтобы на главной странице была дата появления бинарника.
+          # Тег оставляем на месте, чтобы не конфликтовать с повторными запусками.
+          shasum -a 256 Vidikon-unsigned.ipa > Vidikon-unsigned.ipa.sha256
+          CHECKSUM=$(cut -d' ' -f1 Vidikon-unsigned.ipa.sha256)
+          NOTES=$(printf '%s\n' "$NOTES" "- SHA-256: \`$CHECKSUM\`")
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — leaving it unchanged."
-          else
-            gh release create "$TAG" \
-              --repo "$REPO" \
-              --target "${CM_COMMIT:-main}" \
-              --title "Видикон для iOS — версия ${VERSION}" \
-              --notes "$NOTES" \
-              Vidikon-unsigned.ipa
+            gh release delete "$TAG" --repo "$REPO" --yes
           fi
+          gh release create "$TAG" \
+            --repo "$REPO" \
+            --title "Видикон для iOS — версия ${VERSION}" \
+            --notes "$NOTES" \
+            Vidikon-unsigned.ipa Vidikon-unsigned.ipa.sha256
     publishing: {}
