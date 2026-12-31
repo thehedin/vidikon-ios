@@ -94,27 +94,18 @@ workflows:
           fi
           command -v gh >/dev/null 2>&1 || brew install gh
           REPO="thehedin/vidikon-ios"
-          SHA="${CM_COMMIT:-unknown}"
-          SHA="${SHA:0:7}"
           VERSION=$(grep -oE 'MARKETING_VERSION: "[^"]+"' project.yml | head -1 | cut -d'"' -f2)
           TAG="v${VERSION}"
-          NOTES=$(printf '%s\n' \
-            "**Видикон — личный кабинет для iPhone**" \
-            "" \
-            "Релизная неподписанная сборка для установки на iPhone через Sideloadly или AltStore." \
-            "Пошаговая инструкция — [INSTALL.md](https://github.com/${REPO}/blob/main/INSTALL.md)." \
-            "" \
-            "- Версия: ${VERSION}" \
-            "- Коммит: \`${SHA}\`" \
-            "" \
-            "Сборка живёт 7 дней с момента подписи, затем приложение нужно установить" \
-            "заново (данные сохраняются).")
+          if [ "$VERSION" = "1.0.0" ]; then
+            HEADING="## 🎉 Первая стабильная версия"
+          else
+            HEADING="## Видикон для iOS — версия ${VERSION}"
+          fi
           # Релиз версии может уже существовать: пересоздаём его при появлении
           # нового IPA, чтобы на главной странице была дата появления бинарника.
           # Тег оставляем на месте, чтобы не конфликтовать с повторными запусками.
           shasum -a 256 Vidikon-unsigned.ipa > Vidikon-unsigned.ipa.sha256
-          CHECKSUM=$(cut -d' ' -f1 Vidikon-unsigned.ipa.sha256)
-          NOTES=$(printf '%s\n' "$NOTES" "- SHA-256: \`$CHECKSUM\`")
+          NOTES=$(sed -e "s|{HEADING}|$HEADING|" -e "s|{VERSION}|$VERSION|g" release-notes.md)
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release delete "$TAG" --repo "$REPO" --yes
           fi
