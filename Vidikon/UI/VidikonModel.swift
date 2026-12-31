@@ -95,6 +95,7 @@ struct CabinetUIState {
     var profile: ProfileInfo?
     var vkPosts: [VkPost] = []
     var vkLoaded = false
+    var vkMessage: String?
     var pendingToken: String?
     var passwordChangeForm: PasswordChangeForm?
     // Один расчёт на оба поля: два вызова на границе суток дали бы разный период.
@@ -264,6 +265,13 @@ func emptyMarketCatalogMessage(isEmpty: Bool) -> String? {
 
 func emptyMarketProductsMessage(isEmpty: Bool) -> String? {
     isEmpty ? "В этой подборке пока нет тарифов" : nil
+}
+
+/// Сбой ленты при пустом списке нельзя показывать как «новостей нет».
+func newsFeedFailureMessage(postsEmpty: Bool, errorMessage: String?) -> String? {
+    guard postsEmpty else { return nil }
+    let text = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return text.isEmpty ? "Не удалось загрузить новости" : text
 }
 
 func connectWorkStillCurrent(captured: Int, current: Int) -> Bool {
@@ -2934,10 +2942,27 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                         current: self.generation,
                         cancelled: Task.isCancelled
                     ) else { return }
-                    if !posts.isEmpty { state.vkPosts = posts }
+                    if !posts.isEmpty {
+                        state.vkPosts = posts
+                        state.vkMessage = nil
+                    } else if state.vkPosts.isEmpty {
+                        state.vkMessage = nil
+                    }
                 } catch is CancellationError {
                     return
-                } catch {}
+                } catch {
+                    guard sessionOpStillCurrent(
+                        captured: generation,
+                        current: self.generation,
+                        cancelled: Task.isCancelled
+                    ) else { return }
+                    // Соцсеть может временно отдать заглушку — прошлые посты оставляем.
+                    // Пустую ленту без сообщения нельзя выдавать за «новостей нет».
+                    state.vkMessage = newsFeedFailureMessage(
+                        postsEmpty: state.vkPosts.isEmpty,
+                        errorMessage: (error as? CabinetFailure)?.message
+                    )
+                }
                 guard sessionOpStillCurrent(
                     captured: generation,
                     current: self.generation,

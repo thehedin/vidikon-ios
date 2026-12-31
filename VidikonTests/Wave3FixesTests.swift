@@ -332,6 +332,23 @@ final class Wave3Priority2Tests: XCTestCase {
         XCTAssertTrue((try? parseVgroups(#"{"body":[]}"#))?.isEmpty == true)
     }
 
+    func testNewsFailureIsNotShownAsEmptyFeed() {
+        XCTAssertEqual(
+            newsFeedFailureMessage(postsEmpty: true, errorMessage: "Не удалось прочитать ленту новостей"),
+            "Не удалось прочитать ленту новостей"
+        )
+        XCTAssertEqual(newsFeedFailureMessage(postsEmpty: true, errorMessage: nil), "Не удалось загрузить новости")
+        XCTAssertNil(newsFeedFailureMessage(postsEmpty: false, errorMessage: "сеть"))
+    }
+
+    func testMarketCatalogRequiresItemsArray() {
+        XCTAssertTrue(marketResponseHasItems(#"{"response":{"items":[]}}"#))
+        XCTAssertFalse(marketResponseHasItems("{}"))
+        XCTAssertFalse(marketResponseHasItems(#"{"success":true}"#))
+        XCTAssertFalse(marketResponseHasItems(#"{"error":{"error_code":5}}"#))
+        XCTAssertFalse(marketResponseHasItems("<html>login</html>"))
+    }
+
     func testBalanceFallbackSelector() {
         let html = #"<div class="balance">12,50 руб.</div>"#
         XCTAssertEqual(parseBalance(html)?.balance, "12,50")

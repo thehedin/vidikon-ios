@@ -51,6 +51,9 @@ final class MarketClientTests: XCTestCase {
         XCTAssertTrue(client.parseProducts(#"{"error":{"error_code":5,"error_msg":"Auth"}}"#).isEmpty)
         XCTAssertTrue(client.parseAlbums("не json").isEmpty)
         XCTAssertTrue(client.parseProducts("не json").isEmpty)
+        XCTAssertFalse(marketResponseHasItems(#"{"error":{"error_code":5,"error_msg":"Auth"}}"#))
+        XCTAssertFalse(marketResponseHasItems("{}"))
+        XCTAssertTrue(marketResponseHasItems(#"{"response":{"items":[]}}"#))
     }
 
     func testItemsWithoutIDAreSkipped() {

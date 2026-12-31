@@ -76,7 +76,7 @@ final class MarketClient {
                 "count": "\(Self.pageSize)",
                 "offset": "\(offset)",
             ])
-            try rejectNonJSONMarketBody(body)
+            try rejectIncompleteMarketBody(body)
             let page = parseAlbums(body)
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
@@ -108,7 +108,7 @@ final class MarketClient {
                 "offset": "\(offset)",
                 "fields": "thumbs",
             ])
-            try rejectNonJSONMarketBody(body)
+            try rejectIncompleteMarketBody(body)
             let page = parseProducts(body)
             for item in page where seen.insert(item.id).inserted {
                 result.append(item)
@@ -208,8 +208,10 @@ final class MarketClient {
         return root["error"] != nil
     }
 
-    private func rejectNonJSONMarketBody(_ body: String) throws {
-        if !marketResponseLooksLikeJSON(body) {
+    private func rejectIncompleteMarketBody(_ body: String) throws {
+        // JSON без массива items — сбой каталога, а не «тарифов нет».
+        // Ответ VK с error тоже не должен превращаться в пустой список.
+        if !marketResponseHasItems(body) {
             throw CabinetFailure(message: "Каталог услуг временно недоступен")
         }
     }
@@ -360,6 +362,15 @@ func marketResponseLooksLikeJSON(_ body: String) -> Bool {
     else { return false }
     if root["error"] != nil { return true }
     guard let response = root["response"] as? [String: Any] else { return false }
+    return response["items"] is [Any]
+}
+
+/// Успешный ответ каталога обязан содержать массив items, в том числе пустой.
+func marketResponseHasItems(_ body: String) -> Bool {
+    guard let data = body.data(using: .utf8),
+          let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let response = root["response"] as? [String: Any]
+    else { return false }
     return response["items"] is [Any]
 }
 

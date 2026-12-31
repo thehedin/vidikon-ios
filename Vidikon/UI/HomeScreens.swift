@@ -790,7 +790,11 @@ struct NewsView: View {
                 .buttonStyle(.borderedProminent)
                 Text("Новости").font(.headline)
                 if model.state.vkPosts.isEmpty {
-                    Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
+                    if let message = model.state.vkMessage, !message.isEmpty {
+                        Text(message).font(.caption).foregroundStyle(VidikonPalette.error)
+                    } else {
+                        Text(model.state.vkLoaded ? "Новостей пока нет" : "Последние посты загружаются…").font(.caption)
+                    }
                 }
                 ForEach(Array(model.state.vkPosts.enumerated()), id: \.offset) { _, post in
                     VStack(alignment: .leading, spacing: 8) {
