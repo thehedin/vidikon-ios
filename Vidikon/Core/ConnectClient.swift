@@ -93,6 +93,8 @@ struct ConnectClient {
     private static let checkAcceptField = "form_fields[field_d238af7]"
 
     // Попап «Оставить заявку» (id 1579), открывается кнопкой «Подключить».
+    // Hidden post_id формы — документ попапа, queried_id — текущая страница /internet/.
+    private static let leadPostID = "1579"
     private static let leadFormID = "a33b494"
     private static let leadAcceptField = "form_fields[field_3500ad6]"
 
@@ -179,7 +181,7 @@ struct ConnectClient {
     ) -> [(String, String)] {
         [
             ("action", Self.formAction),
-            ("post_id", Self.checkPageID),
+            ("post_id", Self.leadPostID),
             ("form_id", Self.leadFormID),
             ("queried_id", Self.checkPageID),
             ("referer_title", Self.pageTitle),

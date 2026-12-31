@@ -92,7 +92,7 @@ final class ConnectClientTests: XCTestCase {
             captchaToken: "tok",
         ))
         XCTAssertEqual("elementor_pro_forms_send_form", fields["action"])
-        XCTAssertEqual("1745", fields["post_id"])
+        XCTAssertEqual("1579", fields["post_id"])
         XCTAssertEqual("a33b494", fields["form_id"])
         XCTAssertEqual("1745", fields["queried_id"])
         XCTAssertEqual("Иван", fields["form_fields[name]"])
