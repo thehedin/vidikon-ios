@@ -401,7 +401,13 @@ final class CabinetClient {
         try await ensureNotPasswordChange(page)
         var html = page.html
         var form = parseInvoiceChargesForm(html)
-        let agrmid = form.agrmid ?? (try? await currentAgreementId())
+        // `??` wraps the right side in an autoclosure, which cannot await.
+        let agrmid: String?
+        if let parsed = form.agrmid {
+            agrmid = parsed
+        } else {
+            agrmid = try? await currentAgreementId()
+        }
         let period = spendMonthPeriodValue(form.period ?? currentSpendMonth())
         if let agrmid, !agrmid.isEmpty, agrmid != "0" {
             let filled = try await fetchCharges(agrmid: agrmid, vgid: "0", period: period)
@@ -774,6 +780,44 @@ final class CabinetClient {
             return .success(message: success)
         }
         return .failure(message: "Кабинет не подтвердил блокировку. Проверьте список запланированных блокировок")
+    }
+
+    /// GET страницы «Доступный интернет». Форму подключения не отправляет.
+    func availableInternetPage() async throws -> AvailableInternetPage {
+        let page = try await fetch(availableInternetPagePath)
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try await ensureNotPasswordChange(page)
+        guard let parsed = parseAvailableInternetPage(page.html) else {
+            throw CabinetFailure(message: errorText(page.html) ?? "Не удалось загрузить услугу «Доступный интернет»")
+        }
+        return parsed
+    }
+
+    /// GET `internet/addSocialService`, затем тот же переход, что делает сайт:
+    /// открыть «Мои аккаунты». Вызывать только по явному нажатию.
+    func connectAvailableInternet() async throws -> Dashboard {
+        let stamp = stateLock.withLock { sessionStamp }
+        try writeCachedDashboard(nil, stamp: stamp)
+        let request = availableInternetConnectRequest()
+        do {
+            let page = try await fetch(
+                request.path,
+                referer: CabinetEndpoint.baseURL + availableInternetPagePath,
+                ajax: true
+            )
+            if looksLikeLogin(page) { throw SessionExpiredError() }
+            try await ensureNotPasswordChange(page)
+        } catch is SessionExpiredError {
+            throw SessionExpiredError()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let required as PasswordChangeRequiredError {
+            throw required
+        } catch {
+            // Сайт в `complete` всё равно открывает account/index.
+        }
+        try abortIfSessionCleared(stamp)
+        return try await dashboard()
     }
 
     func clearSession() {

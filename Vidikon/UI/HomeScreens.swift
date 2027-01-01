@@ -214,6 +214,9 @@ struct HomeView: View {
             case .voluntary where model.state.voluntaryForm == nil && !model.state.voluntaryBusy:
                 loadedSubscreen = screen
                 model.openVoluntary()
+            case .availableInternet where model.state.availableInternetPage == nil && !model.state.availableInternetBusy:
+                loadedSubscreen = screen
+                model.openAvailableInternet()
             case .marketAlbums where model.state.marketAlbums.isEmpty && model.state.marketAlbumsMessage == nil:
                 loadedSubscreen = screen
                 model.openMarketAlbums()
@@ -411,7 +414,8 @@ struct HomeView: View {
                     balance: model.state.balance,
                     accounts: model.state.accounts,
                     snapshot: false,
-                    updatedAt: 0
+                    updatedAt: 0,
+                    onAvailableInternet: { model.subScreen = .availableInternet }
                 ) { model.showPayment(suggested: $0) }
             }
         case .payments:
@@ -505,6 +509,7 @@ struct HomeView: View {
         case .tariffChange: TariffChangeConfirmView()
         case .notifications: NotificationSettingsView()
         case .voluntary: VoluntaryBlockView()
+        case .availableInternet: AvailableInternetView()
         case .addProfile: AddProfileView()
         case .marketAlbums: MarketAlbumsView()
         case .marketProducts: MarketProductsView()
@@ -519,7 +524,7 @@ struct HomeView: View {
             || model.state.voluntaryBusy || model.state.profileBusy
             || model.state.tariffListBusy || model.state.tariffChangeBusy
             || model.state.marketAlbumsBusy || model.state.marketProductsBusy
-            || model.state.spendingBusy { return }
+            || model.state.spendingBusy || model.state.availableInternetBusy { return }
         // Каталог навигируется стеком (как в Android-версии): с карточки
         // товара — к списку товаров, со списка — к подборкам, из подборок —
         // туда, откуда открыли («Тарифы и услуги» или смена тарифа).
@@ -544,6 +549,7 @@ struct HomeView: View {
         model.closePayment()
         model.closeVoluntary()
         model.closeSpending()
+        model.closeAvailableInternet()
     }
 
     /// Заголовок подэкрана; у каталога он зависит от того, что открыто.
@@ -624,7 +630,8 @@ struct BalanceCarousel: View {
                 balance: model.state.balance,
                 accounts: model.state.accounts,
                 snapshot: false,
-                updatedAt: profile.updatedAt
+                updatedAt: profile.updatedAt,
+                onAvailableInternet: { model.subScreen = .availableInternet }
             ) { model.showPayment(suggested: $0) }
         } else {
             BalancePage(
@@ -679,6 +686,7 @@ struct BalancePage: View {
     var accounts: [ServiceAccount]
     var snapshot: Bool
     var updatedAt: Int64
+    var onAvailableInternet: (() -> Void)? = nil
     var onTopUp: ((String?) -> Void)?
 
     var body: some View {
@@ -731,6 +739,14 @@ struct BalancePage: View {
                 Text(balanceBlockHomeNotice(amount: blockAmount))
             }
             Button("Пополнить") { onTopUp?(suggested) }.buttonStyle(.borderedProminent)
+            if availableInternetButtonVisible(accounts: accounts, snapshot: snapshot) {
+                Button {
+                    onAvailableInternet?()
+                } label: {
+                    Text(availableInternetButtonLabel).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+            }
             if show && !blocked {
                 Text("Следующее списание через \(daysUntilNextCharge()) \(pluralDays(daysUntilNextCharge())) на сумму \(formatRubles(rent))")
                 Text(current + 0.005 >= rent ? "Денег достаточно" : "Пополните счет на \(formatRubles(rent - current))")

@@ -44,6 +44,7 @@ enum HomeTab: String, CaseIterable, Identifiable {
 
 enum HomeSubScreen: String, Identifiable {
     case pay, promised, spending, history, password, tariff, tariffList, tariffChange, notifications, voluntary, addProfile
+    case availableInternet
     case marketAlbums, marketProducts, marketProduct
     var id: String { rawValue }
     var title: String {
@@ -58,6 +59,7 @@ enum HomeSubScreen: String, Identifiable {
         case .tariffChange: return "Смена тарифного плана"
         case .notifications: return "Настройка рассылок"
         case .voluntary: return "Добровольная блокировка"
+        case .availableInternet: return "Доступный интернет"
         case .addProfile: return "Добавить новый договор"
         // У каталога заголовки динамические (название подборки/товара),
         // здесь — запасные на время загрузки.
@@ -133,6 +135,10 @@ struct CabinetUIState {
     var voluntaryBusy = false
     var voluntaryMessage: String?
     var voluntaryCompleted = false
+    var availableInternetPage: AvailableInternetPage?
+    var availableInternetBusy = false
+    var availableInternetMessage: String?
+    var availableInternetCompleted = false
     var tariffAccounts: [TariffChangeAccount] = []
     var tariffOptions: [TariffOption] = []
     var tariffVgid: String?
@@ -1902,6 +1908,99 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.voluntaryCompleted = false
     }
 
+    func openAvailableInternet() {
+        if state.availableInternetBusy { return }
+        state.availableInternetBusy = true
+        state.availableInternetMessage = nil
+        state.availableInternetCompleted = false
+        let generation = nextOp()
+        launchOp { Task {
+            do {
+                let page = try await read { try await $0.availableInternetPage() }
+                guard self.opStillCurrent(generation) else { return }
+                guard self.subScreen == .availableInternet else {
+                    state.availableInternetBusy = false
+                    return
+                }
+                state.availableInternetBusy = false
+                state.availableInternetPage = page
+            } catch is SessionExpiredError {
+                guard self.opStillCurrent(generation) else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) {
+                    state.availableInternetBusy = false
+                }
+                return
+            } catch {
+                guard self.opStillCurrent(generation) else { return }
+                state.availableInternetBusy = false
+                state.availableInternetPage = availableInternetFallbackPage()
+                state.availableInternetMessage = (error as? CabinetFailure)?.message
+                    ?? "Не удалось загрузить услугу «Доступный интернет»"
+            }
+        } }
+    }
+
+    /// «Отмена»: вкладка «Баланс», без запроса кабинета.
+    func cancelAvailableInternet() {
+        if state.availableInternetBusy, state.availableInternetPage != nil { return }
+        closeAvailableInternet()
+        subScreen = nil
+        tab = .balance
+    }
+
+    func closeAvailableInternet() {
+        if state.availableInternetBusy, state.availableInternetPage != nil { return }
+        state.availableInternetBusy = false
+        state.availableInternetPage = nil
+        state.availableInternetMessage = nil
+        state.availableInternetCompleted = false
+    }
+
+    /// Собирает GET подключения и follow-up «Мои аккаунты». На проверке не нажимать.
+    func connectAvailableInternet() {
+        if state.availableInternetBusy { return }
+        let page = state.availableInternetPage ?? availableInternetFallbackPage()
+        guard page.connectRequest.method == "GET",
+              page.connectRequest.path == availableInternetConnectPath,
+              page.followUpRequest.method == "GET",
+              page.followUpRequest.path == availableInternetFollowUpPath
+        else { return }
+        state.availableInternetBusy = true
+        state.availableInternetMessage = nil
+        state.availableInternetCompleted = false
+        let generation = nextOp()
+        launchOp { Task {
+            do {
+                let dashboard = try await read(retryOnExpiry: false) {
+                    try await $0.connectAvailableInternet()
+                }
+                guard self.opStillCurrent(generation) else { return }
+                state.balance = dashboard.balance
+                state.accounts = dashboard.accounts
+                state.availableInternetBusy = false
+                state.availableInternetCompleted = true
+                closeAvailableInternet()
+                subScreen = nil
+                tab = .balance
+            } catch is SessionExpiredError {
+                guard self.opStillCurrent(generation) else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) {
+                    state.availableInternetBusy = false
+                }
+                return
+            } catch {
+                guard self.opStillCurrent(generation) else { return }
+                state.availableInternetBusy = false
+                state.availableInternetMessage = (error as? CabinetFailure)?.message
+                    ?? "Не удалось подключить услугу"
+            }
+        } }
+    }
+
     // MARK: Смена тарифного плана
 
     func checkTariffAvailability() {
@@ -2757,6 +2856,10 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.voluntaryBusy = false
         state.voluntaryMessage = nil
         state.voluntaryCompleted = false
+        state.availableInternetPage = nil
+        state.availableInternetBusy = false
+        state.availableInternetMessage = nil
+        state.availableInternetCompleted = false
         state.marketAlbums = []
         state.marketAlbumsBusy = false
         state.marketAlbumsMessage = nil

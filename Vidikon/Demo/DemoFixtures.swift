@@ -69,6 +69,9 @@ enum DemoFixtures {
         if path.contains("invoice/charges") {
             return html(invoiceCharges)
         }
+        if path.contains("internet/availableInternet") {
+            return html(availableInternetPage)
+        }
         if path.contains("payment/pay") {
             return html(paymentForm)
         }
@@ -175,6 +178,24 @@ enum DemoFixtures {
         <tr><td data-label="Тариф">Интернет-100 + ТВ</td><td data-label="Абонентская плата">299,00 руб.</td><td data-label="Превышение">0,00 руб.</td></tr>
       </tbody>
     </table>
+    </body></html>
+    """
+
+    private static let availableInternetPage = """
+    <html><body>
+    <div id="popbox-auto-1" class="popbox popbox-modal">
+      <div style="padding: 3px;color: black">
+        Услуга «Доступный интернет» позволяет посещать социально значимые ресурсы, даже если учётная запись заблокирована. При этом не будет списываться оплата и расходоваться трафик. Список доступных ресурсов размещён на сайте «Госуслуги».
+      </div>
+      <div style="padding: 3px;">
+        Во время действия услуги «Доступный интернет» посетить другие ресурсы будет нельзя. Услуга действует 1 день, после чего автоматически отключается.
+      </div>
+      <button class="social_service_btn_popup_close">Отмена</button>
+      <button class="social_service_btn_popup_ok">Подключить услугу</button>
+    </div>
+    <script>
+    jQuery.ajax({ url: "api.php?r=internet/addSocialService", dataType: "json", type: "get" });
+    </script>
     </body></html>
     """
 
