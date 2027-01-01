@@ -474,6 +474,7 @@ struct NotificationSettingsView: View {
     @EnvironmentObject private var model: VidikonModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var systemEnabled = false
+    @State private var backgroundRefreshAvailable = (UIApplication.shared.backgroundRefreshStatus == .available)
 
     var body: some View {
         let preferences = model.notificationPreferences
@@ -560,14 +561,33 @@ struct NotificationSettingsView: View {
                 .buttonStyle(.borderedProminent)
                 .padding(.top, 4)
                 Text("Если сообщения не приходят, нажмите здесь и подтвердите разрешение в системе").font(.caption)
+                if !backgroundRefreshAvailable {
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Text("Включите обновление контента").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.top, 4)
+                    Text("У вас выключено обновление контента, включите его для получения уведомлений").font(.caption)
+                }
+
             }
         }
-        .task { systemEnabled = await NotificationPoster.notificationsAllowed() }
+        .task {
+            systemEnabled = await NotificationPoster.notificationsAllowed()
+            backgroundRefreshAvailable = UIApplication.shared.backgroundRefreshStatus == .available
+        }
         .onChange(of: scenePhase) { phase in
             // Вернулись из системных настроек: перечитываем разрешение, иначе
             // после запрета экран оставался бы в тупике с выключенным мастером.
             guard phase == .active else { return }
-            Task { systemEnabled = await NotificationPoster.notificationsAllowed() }
+            Task {
+                systemEnabled = await NotificationPoster.notificationsAllowed()
+                backgroundRefreshAvailable = UIApplication.shared.backgroundRefreshStatus == .available
+            }
         }
     }
 
