@@ -273,6 +273,9 @@ struct PaymentHistoryView: View {
     }
 }
 
+/// Ширина колонки «Договор:» / «Период:», чтобы учётка начиналась у левой стрелки.
+private let spendingLeadingColumnWidth: CGFloat = 88
+
 struct SpendingView: View {
     @EnvironmentObject private var model: VidikonModel
 
@@ -291,17 +294,27 @@ struct SpendingView: View {
                 }
                 if let form {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(Array(spendingIdentityFields(form).enumerated()), id: \.offset) { _, field in
+                        HStack(alignment: .top, spacing: 8) {
+                            ForEach(Array(spendingIdentityFields(form).enumerated()), id: \.offset) { index, field in
+                                let isAccount = index == 1
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(field.label).font(.subheadline.weight(.semibold))
-                                    Text(field.value.isEmpty ? " " : field.value).font(.body)
+                                    Text(field.value.isEmpty ? " " : field.value)
+                                        .font(.body)
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: isAccount, vertical: false)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(
+                                    width: isAccount ? nil : spendingLeadingColumnWidth,
+                                    alignment: .leading
+                                )
                             }
+                            Spacer(minLength: 0)
                         }
                         HStack(alignment: .center, spacing: 8) {
-                            Text(spendingPeriodLabel).font(.subheadline.weight(.semibold))
+                            Text(spendingPeriodLabel)
+                                .font(.subheadline.weight(.semibold))
+                                .frame(width: spendingLeadingColumnWidth, alignment: .leading)
                             Button {
                                 model.shiftSpendingMonth(-1)
                             } label: {
