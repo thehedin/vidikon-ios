@@ -109,8 +109,10 @@ workflows:
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             gh release delete "$TAG" --repo "$REPO" --yes
           fi
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            git push origin ":refs/tags/$TAG"
+          # Удаляем тег через API с тем же GITHUB_TOKEN: git-учётные данные
+          # в Codemagic могут быть только на чтение и падают с 403 на push.
+          if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$TAG"
           fi
           gh release create "$TAG" \
             --repo "$REPO" \
