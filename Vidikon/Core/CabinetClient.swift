@@ -380,6 +380,63 @@ final class CabinetClient {
         return PaymentsResponse(items: items, promised: promisedItems)
     }
 
+    /// Страница «Состояние счёта»: строки текущего месяца уже в HTML, без AJAX.
+    func invoiceMonthTotals() async throws -> InvoiceMonthTotals {
+        let page = try await fetch("/api.php?r=invoice/info")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try await ensureNotPasswordChange(page)
+        return parseInvoiceMonthTotals(page.html)
+    }
+
+    /// Форма «Расход средств». Договор на первом GET часто «Все договоры»,
+    /// список учёток появляется после GET с параметрами фильтра.
+    func invoiceChargesForm() async throws -> InvoiceChargesForm {
+        try await invoiceChargesPage().form
+    }
+
+    /// Как Android: форма и строки текущего месяца с одной страницы кабинета.
+    func invoiceChargesPage() async throws -> InvoiceChargesPage {
+        let page = try await fetch("/api.php?r=invoice/charges")
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try await ensureNotPasswordChange(page)
+        var html = page.html
+        var form = parseInvoiceChargesForm(html)
+        let agrmid = form.agrmid ?? (try? await currentAgreementId())
+        let period = spendMonthPeriodValue(form.period ?? currentSpendMonth())
+        if let agrmid, !agrmid.isEmpty, agrmid != "0" {
+            let filled = try await fetchCharges(agrmid: agrmid, vgid: "0", period: period)
+            if looksLikeLogin(filled) { throw SessionExpiredError() }
+            try await ensureNotPasswordChange(filled)
+            html = filled.html
+            form = parseInvoiceChargesForm(html)
+            if form.agrmid == nil { form.agrmid = agrmid }
+        }
+        if form.contractNumber == nil && form.agrmid == nil {
+            throw CabinetFailure(message: errorText(page.html) ?? "Не удалось загрузить расход средств")
+        }
+        return InvoiceChargesPage(form: form, result: parseInvoiceCharges(html))
+    }
+
+    /// GET «Применить»: кабинет только показывает расход выбранного месяца.
+    func invoiceCharges(agrmid: String, vgid: String, period: String) async throws -> InvoiceChargesResult {
+        let page = try await fetchCharges(agrmid: agrmid, vgid: vgid, period: period)
+        if looksLikeLogin(page) { throw SessionExpiredError() }
+        try await ensureNotPasswordChange(page)
+        let parsed = parseInvoiceCharges(page.html)
+        if parsed.rows.isEmpty, let message = errorText(page.html) {
+            throw CabinetFailure(message: message)
+        }
+        return parsed
+    }
+
+    private func fetchCharges(agrmid: String, vgid: String, period: String) async throws -> CabinetPage {
+        let url = try queryURL(
+            "/api.php?r=invoice/charges",
+            items: invoiceChargesApplyItems(agrmid: agrmid, vgid: vgid, period: period)
+        )
+        return try await fetch(url.absoluteString)
+    }
+
     /**
      * Только история платежей — лёгкий запрос для частых проверок зачисления:
      * полный payments() тянет ещё и историю обещанных платежей.

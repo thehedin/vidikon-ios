@@ -63,6 +63,12 @@ enum DemoFixtures {
         if path.contains("payment/history") {
             return html(paymentHistory)
         }
+        if path.contains("invoice/info") {
+            return html(invoiceInfo)
+        }
+        if path.contains("invoice/charges") {
+            return html(invoiceCharges)
+        }
         if path.contains("payment/pay") {
             return html(paymentForm)
         }
@@ -135,6 +141,39 @@ enum DemoFixtures {
     <table class="panel-grid panel-grid-statistics">
       <thead><tr><th>Дата</th><th>Сумма</th><th>Статус</th></tr></thead>
       <tbody></tbody>
+    </table>
+    </body></html>
+    """
+
+    private static let invoiceInfo = """
+    <html><body>
+    <div class="panel-form-table">
+      <div class="panel-form-item-label"><p>Поступившие платежи в текущем месяце:</p></div>
+      <div class="panel-form-item-value"><strong>0,00 руб.</strong></div>
+    </div>
+    <div class="panel-form-table">
+      <div class="panel-form-item-label"><p>Расход в текущем месяце:</p></div>
+      <div class="panel-form-item-value"><strong>299,00 руб.</strong></div>
+    </div>
+    </body></html>
+    """
+
+    private static let invoiceCharges = """
+    <html><body>
+    <select id="params_1_agrmid">
+      <option value="0">Все договоры</option>
+      <option value="37972" selected="selected">175743</option>
+    </select>
+    <select id="params_1_vgid">
+      <option value="0">Все учетные записи</option>
+      <option value="62187" selected="selected">demo-account</option>
+    </select>
+    <script type="text/javascript">new MonthField({"id":"params_1_period","name":"params[1][period]","value":"2027-01-01"});</script>
+    <table class="panel panel-grid">
+      <tbody>
+        <tr class="grid-head"><th>Тариф</th><th>Абонентская плата</th><th>Превышение</th></tr>
+        <tr><td data-label="Тариф">Интернет-100 + ТВ</td><td data-label="Абонентская плата">299,00 руб.</td><td data-label="Превышение">0,00 руб.</td></tr>
+      </tbody>
     </table>
     </body></html>
     """

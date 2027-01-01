@@ -199,6 +199,12 @@ struct HomeView: View {
             case .promised where model.state.promisedInfo == nil && !model.state.paymentBusy:
                 loadedSubscreen = screen
                 model.openPromised()
+            case .spending where model.state.spendingForm == nil && !model.state.spendingBusy:
+                loadedSubscreen = screen
+                model.openSpending()
+            case .history:
+                loadedSubscreen = screen
+                model.loadInvoiceMonthTotals()
             case .password where model.state.passwordChangeForm == nil && !model.state.passwordChangeBusy:
                 loadedSubscreen = screen
                 model.openPasswordChange()
@@ -412,7 +418,7 @@ struct HomeView: View {
             // «Оплатить» всегда подставляет месячную абонплату по договору;
             // сумма в форме остаётся редактируемой.
             let rent = model.state.accounts.compactMap { parseMoney($0.rent) }.filter { $0 > 0 }.reduce(0, +)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 Button {
                     model.showPayment(suggested: rent > 0 ? amountInput(rent) : nil)
                 } label: {
@@ -421,6 +427,10 @@ struct HomeView: View {
                 .buttonStyle(.borderedProminent)
                 Button { model.subScreen = .promised } label: {
                     Text("Обещанный платеж").frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                Button { model.subScreen = .spending } label: {
+                    Text("Расход средств").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 Button { model.subScreen = .history } label: {
@@ -487,6 +497,7 @@ struct HomeView: View {
         switch sub {
         case .pay: PaymentFormView()
         case .promised: PromisedPaymentView()
+        case .spending: SpendingView()
         case .history: PaymentHistoryView()
         case .password: PasswordChangeView()
         case .tariff: TariffView()
@@ -507,7 +518,8 @@ struct HomeView: View {
         if model.state.paymentBusy || model.state.passwordChangeBusy
             || model.state.voluntaryBusy || model.state.profileBusy
             || model.state.tariffListBusy || model.state.tariffChangeBusy
-            || model.state.marketAlbumsBusy || model.state.marketProductsBusy { return }
+            || model.state.marketAlbumsBusy || model.state.marketProductsBusy
+            || model.state.spendingBusy { return }
         // Каталог навигируется стеком (как в Android-версии): с карточки
         // товара — к списку товаров, со списка — к подборкам, из подборок —
         // туда, откуда открыли («Тарифы и услуги» или смена тарифа).
@@ -531,6 +543,7 @@ struct HomeView: View {
         loadedSubscreen = nil
         model.closePayment()
         model.closeVoluntary()
+        model.closeSpending()
     }
 
     /// Заголовок подэкрана; у каталога он зависит от того, что открыто.

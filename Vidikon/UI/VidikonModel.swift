@@ -43,13 +43,14 @@ enum HomeTab: String, CaseIterable, Identifiable {
 }
 
 enum HomeSubScreen: String, Identifiable {
-    case pay, promised, history, password, tariff, tariffList, tariffChange, notifications, voluntary, addProfile
+    case pay, promised, spending, history, password, tariff, tariffList, tariffChange, notifications, voluntary, addProfile
     case marketAlbums, marketProducts, marketProduct
     var id: String { rawValue }
     var title: String {
         switch self {
         case .pay: return "Оплата"
         case .promised: return "Обещанный платеж"
+        case .spending: return "Расход средств"
         case .history: return "История платежей"
         case .password: return "Изменение пароля"
         case .tariff: return "Смена тарифного плана"
@@ -94,6 +95,15 @@ struct CabinetUIState {
     var accounts: [ServiceAccount] = []
     var payments: [Payment] = []
     var promisedPayments: [Payment] = []
+    var invoiceMonthTotals: InvoiceMonthTotals?
+    var invoiceMonthTotalsBusy = false
+    var spendingForm: InvoiceChargesForm?
+    var spendingResult: InvoiceChargesResult?
+    var spendingApplied = false
+    var spendingBusy = false
+    var spendingMessage: String?
+    var spendingYear: Int = currentSpendMonth().year
+    var spendingMonth: Int = currentSpendMonth().month
     var profile: ProfileInfo?
     var vkPosts: [VkPost] = []
     var vkLoaded = false
@@ -185,6 +195,7 @@ struct CabinetUIState {
         loading || paymentBusy || passwordChangeBusy || voluntaryBusy || profileBusy
             || tariffListBusy || tariffChangeBusy
             || marketAlbumsBusy || marketProductsBusy
+            || spendingBusy
             || paymentGatewayUrl != nil
     }
 
@@ -1051,6 +1062,128 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.message = (error as? CabinetFailure)?.message ?? "Не удалось загрузить историю платежей"
             }
         }
+    }
+
+    func loadInvoiceMonthTotals() {
+        if state.invoiceMonthTotalsBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: false) { return }
+        state.invoiceMonthTotalsBusy = true
+        let generation = nextOp()
+        launchOp { Task {
+            do {
+                let totals = try await read { try await $0.invoiceMonthTotals() }
+                guard self.opStillCurrent(generation) else { return }
+                state.invoiceMonthTotalsBusy = false
+                state.invoiceMonthTotals = totals
+            } catch is SessionExpiredError {
+                guard self.opStillCurrent(generation) else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) {
+                    state.invoiceMonthTotalsBusy = false
+                }
+                return
+            } catch {
+                guard self.opStillCurrent(generation) else { return }
+                state.invoiceMonthTotalsBusy = false
+            }
+        } }
+    }
+
+    func openSpending() {
+        if state.spendingBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: state.loading) { return }
+        state.spendingMessage = nil
+        state.spendingResult = nil
+        state.spendingApplied = false
+        state.spendingBusy = true
+        let generation = nextOp()
+        launchOp { Task {
+            do {
+                let page = try await read { try await $0.invoiceChargesPage() }
+                guard self.opStillCurrent(generation) else { return }
+                state.spendingBusy = false
+                state.spendingForm = page.form
+                let period = page.form.period ?? currentSpendMonth()
+                state.spendingYear = period.year
+                state.spendingMonth = period.month
+                state.spendingResult = page.result
+                state.spendingApplied = !page.result.rows.isEmpty
+            } catch is SessionExpiredError {
+                guard self.opStillCurrent(generation) else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.spendingBusy = false }
+                return
+            } catch {
+                guard self.opStillCurrent(generation) else { return }
+                state.spendingBusy = false
+                state.spendingMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить расход средств"
+            }
+        } }
+    }
+
+    func shiftSpendingMonth(_ delta: Int) {
+        let next = spendMonthShift(SpendMonth(year: state.spendingYear, month: state.spendingMonth), by: delta)
+        state.spendingYear = next.year
+        state.spendingMonth = next.month
+    }
+
+    func setSpendingMonth(_ month: Int) {
+        guard (1...12).contains(month) else { return }
+        // Picker после «Применить» может снова записать тот же месяц и стереть таблицу.
+        guard spendingPeriodSelectionChanged(current: state.spendingMonth, next: month) else { return }
+        state.spendingMonth = month
+    }
+
+    func setSpendingYear(_ year: Int) {
+        guard spendingPeriodSelectionChanged(current: state.spendingYear, next: year) else { return }
+        state.spendingYear = year
+    }
+
+    func applySpending() {
+        guard let form = state.spendingForm else { return }
+        guard let agrmid = form.agrmid, !agrmid.isEmpty, agrmid != "0" else {
+            state.spendingMessage = "Не удалось определить договор"
+            return
+        }
+        if state.spendingBusy { return }
+        if !sensitiveSessionWorkMayStart(profileBusy: state.profileBusy, loading: state.loading) { return }
+        state.spendingBusy = true
+        state.spendingMessage = nil
+        let vgid = form.vgid?.isEmpty == false ? (form.vgid ?? "0") : "0"
+        let period = spendMonthPeriodValue(SpendMonth(year: state.spendingYear, month: state.spendingMonth))
+        let generation = nextOp()
+        launchOp { Task {
+            do {
+                let result = try await read { try await $0.invoiceCharges(agrmid: agrmid, vgid: vgid, period: period) }
+                guard self.opStillCurrent(generation) else { return }
+                state.spendingBusy = false
+                state.spendingResult = result
+                state.spendingApplied = true
+                if result.rows.isEmpty {
+                    state.spendingMessage = "Кабинет не вернул расход за выбранный месяц"
+                }
+            } catch is SessionExpiredError {
+                guard self.opStillCurrent(generation) else { return }
+                loseSession("Сессия истекла. Войдите в кабинет снова.")
+            } catch is CancellationError {
+                if sessionOpClearsBusyOnCancel(captured: generation, current: self.opEpoch) { state.spendingBusy = false }
+                return
+            } catch {
+                guard self.opStillCurrent(generation) else { return }
+                state.spendingBusy = false
+                state.spendingMessage = (error as? CabinetFailure)?.message ?? "Не удалось загрузить расход средств"
+            }
+        } }
+    }
+
+    func closeSpending() {
+        if state.spendingBusy { return }
+        state.spendingForm = nil
+        state.spendingResult = nil
+        state.spendingApplied = false
+        state.spendingMessage = nil
     }
 
     func showPayment(suggested: String?) {
@@ -2640,6 +2773,13 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.profile = nil
         state.payments = []
         state.promisedPayments = []
+        state.invoiceMonthTotals = nil
+        state.invoiceMonthTotalsBusy = false
+        state.spendingForm = nil
+        state.spendingResult = nil
+        state.spendingApplied = false
+        state.spendingBusy = false
+        state.spendingMessage = nil
         subScreen = nil
     }
 

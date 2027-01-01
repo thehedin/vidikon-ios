@@ -220,6 +220,19 @@ struct PaymentHistoryView: View {
                 .padding(12)
                 .background(VidikonPalette.card)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(invoiceMonthLineText(
+                    label: invoiceReceivedPaymentsLabel,
+                    value: model.state.invoiceMonthTotals?.received
+                ))
+                .font(.body)
+                Text(invoiceMonthLineText(
+                    label: invoiceCurrentSpendLabel,
+                    value: model.state.invoiceMonthTotals?.spent
+                ))
+                .font(.body)
+                if model.state.invoiceMonthTotalsBusy && model.state.invoiceMonthTotals == nil {
+                    ProgressView()
+                }
                 Text("История платежей").font(.subheadline.weight(.semibold))
                 if model.state.payments.isEmpty { Text("Платежей не найдено").font(.caption) }
                 ForEach(Array(model.state.payments.enumerated()), id: \.offset) { _, payment in
@@ -253,6 +266,113 @@ struct PaymentHistoryView: View {
         .onAppear {
             from = dateFromIsoDay(model.state.periodFrom) ?? from
             to = dateFromIsoDay(model.state.periodTo) ?? to
+            if model.state.invoiceMonthTotals == nil {
+                model.loadInvoiceMonthTotals()
+            }
+        }
+    }
+}
+
+struct SpendingView: View {
+    @EnvironmentObject private var model: VidikonModel
+
+    var body: some View {
+        let form = model.state.spendingForm
+        let monthIndex = model.state.spendingMonth - 1
+        let monthName = cabinetMonthNames.indices.contains(monthIndex)
+            ? cabinetMonthNames[monthIndex]
+            : String(model.state.spendingMonth)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                if form == nil, let message = model.state.spendingMessage, !model.state.spendingBusy {
+                    Text(message).foregroundStyle(VidikonPalette.error)
+                    Button("Повторить") { model.openSpending() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if let form {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(Array(spendingIdentityFields(form).enumerated()), id: \.offset) { _, field in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(field.label).font(.subheadline.weight(.semibold))
+                                    Text(field.value.isEmpty ? " " : field.value).font(.body)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(spendingPeriodLabel).font(.subheadline.weight(.semibold))
+                            Button {
+                                model.shiftSpendingMonth(-1)
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.state.spendingBusy)
+                            Text(monthName)
+                                .font(.body)
+                                .allowsHitTesting(false)
+                            Text(String(model.state.spendingYear))
+                                .font(.body)
+                                .allowsHitTesting(false)
+                            Spacer(minLength: 0)
+                            Button {
+                                model.shiftSpendingMonth(1)
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(model.state.spendingBusy)
+                        }
+                        Button {
+                            model.applySpending()
+                        } label: {
+                            Text(spendingApplyLabel)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.state.spendingBusy)
+                    }
+                    .padding(12)
+                    .background(VidikonPalette.card)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                if model.state.spendingBusy {
+                    ProgressView()
+                }
+                if form != nil, let message = model.state.spendingMessage {
+                    Text(message).foregroundStyle(VidikonPalette.error)
+                }
+                if model.state.spendingApplied, let result = model.state.spendingResult {
+                    ForEach(Array(result.rows.enumerated()), id: \.offset) { _, row in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(spendingTariffHeader)
+                                .font(.caption)
+                                .foregroundStyle(VidikonPalette.onSurfaceVariant)
+                            Text(row.tariff)
+                                .font(.body.weight(.semibold))
+                            Text(spendingFeeHeader)
+                                .font(.caption)
+                                .foregroundStyle(VidikonPalette.onSurfaceVariant)
+                            Text(row.fee)
+                                .font(.body.weight(.semibold))
+                            if let excess = row.excess, !excess.isEmpty {
+                                Text(spendingExcessHeader)
+                                    .font(.caption)
+                                    .foregroundStyle(VidikonPalette.onSurfaceVariant)
+                                Text(excess)
+                                    .font(.body)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(VidikonPalette.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+            }
         }
     }
 }
