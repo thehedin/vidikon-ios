@@ -495,15 +495,7 @@ struct LeadFormView: View {
                         )
                     } else {
                         StartField(label: "Имя", text: $name)
-                        StartField(
-                            label: "Телефон",
-                            text: $phone,
-                            keyboardType: .phonePad,
-                        )
-                        .onChange(of: phone) { newValue in
-                            let formatted = ConnectClient.formatPhone(newValue)
-                            if formatted != newValue { phone = formatted }
-                        }
+                        PhoneStartField(label: "Телефон", text: $phone)
                         AcceptanceRow(agreed: $agreed)
                         if let message = model.state.leadMessage {
                             ConnectErrorCard(text: message)
@@ -594,15 +586,7 @@ struct ConnectionCheckView: View {
                         }
                         StartField(label: "Квартира", text: $flat)
                         StartField(label: "Имя", text: $name)
-                        StartField(
-                            label: "Телефон",
-                            text: $phone,
-                            keyboardType: .phonePad,
-                        )
-                        .onChange(of: phone) { newValue in
-                            let formatted = ConnectClient.formatPhone(newValue)
-                            if formatted != newValue { phone = formatted }
-                        }
+                        PhoneStartField(label: "Телефон", text: $phone)
                         AcceptanceRow(agreed: $agreed)
                         if let message = model.state.checkMessage {
                             ConnectErrorCard(text: message)

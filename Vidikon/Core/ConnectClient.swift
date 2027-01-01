@@ -210,17 +210,7 @@ struct ConnectClient {
 
     /** Маска сайта: +7 999 999 99 99. */
     static func formatPhone(_ input: String) -> String {
-        var digits = input.filter { $0.isNumber }
-        // 8-ка или 7 в начале считаются кодом страны.
-        if digits.hasPrefix("8") { digits = "7" + digits.dropFirst() }
-        if !digits.isEmpty && !digits.hasPrefix("7") { digits = "7" + digits }
-        digits = String(digits.prefix(11))
-        var result = "+7"
-        if digits.count > 1 { result += " " + String(digits.dropFirst().prefix(3)) }
-        if digits.count > 4 { result += " " + String(digits.dropFirst(4).prefix(3)) }
-        if digits.count > 7 { result += " " + String(digits.dropFirst(7).prefix(2)) }
-        if digits.count > 9 { result += " " + String(digits.dropFirst(9).prefix(2)) }
-        return result
+        PhoneMask.format(input)
     }
 
     /** Полный телефон: 1 знак «+7» плюс 10 цифр. */
