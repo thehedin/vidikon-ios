@@ -73,6 +73,8 @@ struct NotificationOpenRequest: Equatable {
     var tab: HomeTab
     var profileId: String?
     var id: Int
+    var openTopUp: Bool = false
+    var topUpAmount: String? = nil
 }
 
 /** Итог оплаты из нативного окна: показывается крупным экраном результата. */
@@ -991,6 +993,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
                 state.promisedPayments = data.1.promised
                 state.profile = data.2
                 updateSnapshot(dashboard: data.0, profile: data.2)
+                considerMonthlyBalanceBlockNotice()
                 if shouldCheckPendingCreditAfterCabinetLoad(hasToken: state.token != nil) {
                     if resultDismissed {
                         quietCreditCheck()
@@ -2494,7 +2497,12 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
 
     /// Тап по уведомлению: вкладка и (если указан) абонент. Применение
     /// отложено до снятия замка, чтения профилей и подтверждения сессии.
-    func enqueueNotificationOpen(tab raw: String?, profileId: String?) {
+    func enqueueNotificationOpen(
+        tab raw: String?,
+        profileId: String?,
+        openTopUp: Bool = false,
+        topUpAmount: String? = nil
+    ) {
         notificationRequestId += 1
         notificationOpenPending = true
         notificationLoginAttempted = false
@@ -2511,7 +2519,9 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         pendingNotification = NotificationOpenRequest(
             tab: tab,
             profileId: profileId,
-            id: notificationRequestId
+            id: notificationRequestId,
+            openTopUp: openTopUp,
+            topUpAmount: topUpAmount
         )
     }
 
@@ -2540,6 +2550,25 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         guard notificationTabMayApply(paymentGatewayOpen: state.paymentGatewayUrl != nil) else { return }
         subScreen = nil
         self.tab = tab
+    }
+
+    /// 1-е число: если кабинет уже открыт, проверяем блокировку по балансу
+    /// по свежему дашборду, без отдельного фонового входа.
+    private func considerMonthlyBalanceBlockNotice() {
+        #if DEBUG
+        if DemoMode.isEnabled { return }
+        #endif
+        guard let profileId = state.activeProfileId ?? (legacy.load() != nil ? legacyProfileId : nil) else { return }
+        let balance = state.balance?.balance
+        let accounts = state.accounts
+        Task {
+            await engine.considerBalanceBlockNotice(
+                profileId: profileId,
+                balance: balance,
+                accounts: accounts,
+                respectInterval: false
+            )
+        }
     }
 
     /// Запрос применён потребителем — сбрасываем, чтобы после выхода
@@ -2814,6 +2843,7 @@ final class VidikonModel: ObservableObject, @preconcurrency CustomStringConverti
         state.savedProfiles = greetingSaved.profiles
         state.activeProfileId = greetingSaved.activeId
         state.message = nil
+        considerMonthlyBalanceBlockNotice()
         // После выхода расписание было отменено — успешный вход возвращает его.
         engine.scheduleIfNeeded()
         // Цикл новостей тоже: после loseSession он был отменён, а экран

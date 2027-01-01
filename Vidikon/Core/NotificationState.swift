@@ -24,6 +24,8 @@ enum NotificationKeys {
     static let lastPaymentCheck = "last_payment_check_at"
     static let lastBalanceCheck = "last_balance_check_at"
     static let balanceNotifiedCycle = "balance_notified_cycle"
+    static let lastBalanceBlockCheck = "last_balance_block_check_at"
+    static let balanceBlockNotifiedCycle = "balance_block_notified_cycle"
     static let scheduleVersion = "schedule_version"
     static let lastNewsCheck = "last_news_check_at"
     static let pendingPaymentSum = "pending_payment_sum"
@@ -39,6 +41,8 @@ enum NotificationKeys {
         lastPaymentCheck,
         lastBalanceCheck,
         balanceNotifiedCycle,
+        lastBalanceBlockCheck,
+        balanceBlockNotifiedCycle,
     ]
 
     static let ownedBases: Set<String> = [
@@ -50,6 +54,8 @@ enum NotificationKeys {
         lastPaymentCheck,
         lastBalanceCheck,
         balanceNotifiedCycle,
+        lastBalanceBlockCheck,
+        balanceBlockNotifiedCycle,
         scheduleVersion,
         lastNewsCheck,
         pendingPaymentSum,
@@ -189,6 +195,19 @@ final class NotificationStateStore {
         get { defaults.string(forKey: scoped(NotificationKeys.balanceNotifiedCycle)) }
         set {
             let key = scoped(NotificationKeys.balanceNotifiedCycle)
+            if let newValue { defaults.set(newValue, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+    }
+
+    var lastBalanceBlockCheckAt: Int64 {
+        get { Int64(defaults.double(forKey: scoped(NotificationKeys.lastBalanceBlockCheck))) }
+        set { defaults.set(Double(newValue), forKey: scoped(NotificationKeys.lastBalanceBlockCheck)) }
+    }
+
+    var balanceBlockNotifiedCycle: String? {
+        get { defaults.string(forKey: scoped(NotificationKeys.balanceBlockNotifiedCycle)) }
+        set {
+            let key = scoped(NotificationKeys.balanceBlockNotifiedCycle)
             if let newValue { defaults.set(newValue, forKey: key) } else { defaults.removeObject(forKey: key) }
         }
     }

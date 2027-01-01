@@ -697,6 +697,10 @@ struct BalancePage: View {
         let rent = accounts.compactMap { parseMoney($0.rent) }.filter { $0 > 0 }.reduce(0, +)
         let show = value != nil && rent > 0
         let current = value ?? 0
+        let blocked = accountsBalanceBlocked(accounts)
+        let blockAmount = blocked
+            ? resolvedBalanceBlockAmount(line: nil, balance: balance?.balance, accounts: accounts)
+            : nil
         // «Пополнить»: не хватает до списания — разница; хватает — месячная
         // абонплата целиком. Сумма остаётся редактируемой в форме.
         let suggested = show ? (current + 0.005 < rent ? amountInput(rent - current) : amountInput(rent)) : nil
@@ -705,12 +709,16 @@ struct BalancePage: View {
                 Text(balance?.balance ?? "—").font(.largeTitle)
                 Text(balance?.currency ?? "")
             }
+            .foregroundStyle(blocked ? Color.white : Color.primary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
-            .background(VidikonPalette.card)
+            .background(blocked ? Color.red : VidikonPalette.card)
             .clipShape(RoundedRectangle(cornerRadius: 12))
+            if blocked, let blockAmount {
+                Text(balanceBlockHomeNotice(amount: blockAmount))
+            }
             Button("Пополнить") { onTopUp?(suggested) }.buttonStyle(.borderedProminent)
-            if show {
+            if show && !blocked {
                 Text("Следующее списание через \(daysUntilNextCharge()) \(pluralDays(daysUntilNextCharge())) на сумму \(formatRubles(rent))")
                 Text(current + 0.005 >= rent ? "Денег достаточно" : "Пополните счет на \(formatRubles(rent - current))")
             }

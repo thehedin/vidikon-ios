@@ -26,6 +26,21 @@ enum VidikonPalette {
     static let buttonDisabled = Color(red: 0.749, green: 0.902, blue: 0.969)     // #BFE6F7
 }
 
+/// Фон под экраном приветствия после входа.
+enum GreetingBackdrop: Equatable {
+    case login
+    case splash
+    case home
+}
+
+/// Пока круг раскрывается, под приветствием остаётся логин или сплэш.
+/// На уходе приветствие становится прозрачным: тогда под ним должен быть
+/// кабинет, иначе около секунды виден экран входа с номером договора.
+func greetingBackdrop(fromAutoLogin: Bool, exiting: Bool) -> GreetingBackdrop {
+    if exiting { return .home }
+    return fromAutoLogin ? .splash : .login
+}
+
 struct VidikonRoot: View {
     @EnvironmentObject private var model: VidikonModel
     @EnvironmentObject private var lock: AppLock
@@ -125,22 +140,7 @@ struct VidikonRoot: View {
                 // Приветствие не стартует под PIN: иначе анимация досрочно
                 // вызовет dismissGreeting, и после разблокировки имя не покажется.
                 } else if model.greetingActive && !lock.isLocked && !model.security.corrupted {
-                    // Под приветствием остаётся фон предыдущего экрана: логин
-                    // при ручном входе, брендовый сплэш при автовходе —
-                    // круг-приветствие раскрывается прямо поверх него.
-                    ZStack {
-                        // Фон выбирается по источнику входа: autoLoggingIn к этому
-                        // моменту уже погашен, поэтому отдельный флаг.
-                        if model.greetingFromAutoLogin {
-                            SplashView()
-                        } else {
-                            LoginView()
-                        }
-                        GreetingView(
-                            name: greetingName(model.state.activeProfile?.fio),
-                            onFinished: { model.dismissGreeting() },
-                        )
-                    }
+                    GreetingHostView()
                 } else {
                     HomeView()
                 }
@@ -357,6 +357,9 @@ struct VidikonRoot: View {
                 continue
             }
             model.applyNotificationTab(request.tab)
+            if request.openTopUp {
+                model.showPayment(suggested: request.topUpAmount)
+            }
             model.consumeNotification()
             return
             }
@@ -632,6 +635,31 @@ struct ProfileDamageView: View {
         .dismissWhenLocked {
             confirmContinue = false
             confirmReset = false
+        }
+    }
+}
+
+/// Приветствие после входа. Пока круг раскрывается, снизу логин или сплэш.
+/// Когда сцена уходит вверх, под ней уже кабинет — экран входа не мелькает.
+private struct GreetingHostView: View {
+    @EnvironmentObject private var model: VidikonModel
+    @State private var exiting = false
+
+    var body: some View {
+        ZStack {
+            switch greetingBackdrop(fromAutoLogin: model.greetingFromAutoLogin, exiting: exiting) {
+            case .home:
+                HomeView()
+            case .splash:
+                SplashView()
+            case .login:
+                LoginView()
+            }
+            GreetingView(
+                name: greetingName(model.state.activeProfile?.fio),
+                onExitStarted: { exiting = true },
+                onFinished: { model.dismissGreeting() },
+            )
         }
     }
 }

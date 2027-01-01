@@ -870,6 +870,7 @@ func greetingName(_ fio: String?) -> String? {
  */
 struct GreetingView: View {
     let name: String?
+    var onExitStarted: () -> Void = {}
     let onFinished: () -> Void
 
     @State private var reveal: CGFloat = 0
@@ -962,6 +963,9 @@ struct GreetingView: View {
             try? await Task.sleep(nanoseconds: 480_000_000)
         }
         try? await Task.sleep(nanoseconds: 1_300_000_000)
+        // Сначала кабинет под сценой, потом fade: иначе под прозрачным
+        // приветствием на ~0.6 с остаётся экран входа.
+        onExitStarted()
         withAnimation(.easeIn(duration: 0.6)) {
             exitOpacity = 0
             exitOffset = -140

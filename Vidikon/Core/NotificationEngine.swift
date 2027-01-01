@@ -3,12 +3,13 @@ import Foundation
 import UserNotifications
 
 enum SyncSchedule {
-    static let version = "news-1h-balance-6h-v1"
+    static let version = "news-1h-balance-6h-block-1st-v1"
     static let refreshId = "tv.vidikon.lk.sync"
     static let processingId = "tv.vidikon.lk.sync-processing"
     static let newsInterval: TimeInterval = 60 * 60
     static let billingInterval: TimeInterval = 6 * 60 * 60
     static let balanceCheckDay = 20
+    static let balanceBlockCheckDay = 1
     static let maxPaymentKeys = 500
     static let newsSnippetLength = 80
     static let balanceMarker = "agreement"
@@ -18,6 +19,7 @@ struct SyncDecision: Equatable {
     var checkNews: Bool
     var checkPayments: Bool
     var checkBalance: Bool
+    var checkBalanceBlock: Bool
 }
 
 func syncDecision(
@@ -29,10 +31,12 @@ func syncDecision(
     lastPaymentCheckAt: Int64,
     lastBalanceCheckAt: Int64,
     balanceNotifiedCycle: String?,
+    lastBalanceBlockCheckAt: Int64 = 0,
+    balanceBlockNotifiedCycle: String? = nil,
     calendar input: Calendar = moscowCabinetCalendar()
 ) -> SyncDecision {
     guard notificationsEnabled, preferences.master, hasSubscriber else {
-        return SyncDecision(checkNews: false, checkPayments: false, checkBalance: false)
+        return SyncDecision(checkNews: false, checkPayments: false, checkBalance: false, checkBalanceBlock: false)
     }
     let calendar = input
     let parts = calendar.dateComponents([.year, .month, .day], from: now)
@@ -41,12 +45,75 @@ func syncDecision(
     let newsDue = TimeInterval(millis - lastNewsCheckAt) / 1000 >= SyncSchedule.newsInterval
     let paymentsDue = TimeInterval(millis - lastPaymentCheckAt) / 1000 >= SyncSchedule.billingInterval
     let balanceDue = TimeInterval(millis - lastBalanceCheckAt) / 1000 >= SyncSchedule.billingInterval
+    let balanceBlockDue = TimeInterval(millis - lastBalanceBlockCheckAt) / 1000 >= SyncSchedule.billingInterval
     let balanceWindow = (parts.day ?? 0) >= SyncSchedule.balanceCheckDay && balanceNotifiedCycle != monthKey
+    let balanceBlockWindow = (parts.day ?? 0) == SyncSchedule.balanceBlockCheckDay
+        && balanceBlockNotifiedCycle != monthKey
     return SyncDecision(
         checkNews: preferences.news && newsDue,
         checkPayments: preferences.payments && paymentsDue,
-        checkBalance: preferences.balance && balanceWindow && balanceDue
+        checkBalance: preferences.balance && balanceWindow && balanceDue,
+        checkBalanceBlock: preferences.balance && balanceBlockWindow && balanceBlockDue
     )
+}
+
+struct BalanceBlockNoticeDecision: Equatable {
+    var notify: Bool
+    var amount: Double?
+    var text: String?
+    var cycle: String?
+}
+
+/// 1-е число: одно уведомление только при блокировке по балансу.
+/// Административная и добровольная блокировки уведомление не дают.
+func balanceBlockNoticeDecision(
+    day: Int,
+    month: Int,
+    year: Int,
+    balance: String?,
+    accounts: [ServiceAccount],
+    notifiedCycle: String?
+) -> BalanceBlockNoticeDecision {
+    let monthKey = String(format: "%04d-%02d", year, month)
+    guard day == SyncSchedule.balanceBlockCheckDay else {
+        return BalanceBlockNoticeDecision(notify: false, amount: nil, text: nil, cycle: notifiedCycle)
+    }
+    if notifiedCycle == monthKey {
+        return BalanceBlockNoticeDecision(notify: false, amount: nil, text: nil, cycle: notifiedCycle)
+    }
+    let blocked = accounts.contains { isBalanceBlockedLine($0.status) }
+    guard blocked else {
+        return BalanceBlockNoticeDecision(notify: false, amount: nil, text: nil, cycle: notifiedCycle)
+    }
+    guard let amount = resolvedBalanceBlockAmount(line: nil, balance: balance, accounts: accounts), amount > 0 else {
+        return BalanceBlockNoticeDecision(notify: false, amount: nil, text: nil, cycle: notifiedCycle)
+    }
+    return BalanceBlockNoticeDecision(
+        notify: true,
+        amount: amount,
+        text: balanceBlockNoticeText(amount: amount),
+        cycle: monthKey
+    )
+}
+
+struct BalanceBlockNoticeTap: Equatable {
+    var tab: HomeTab
+    var openTopUpForm: Bool
+    var suggestedAmount: String
+}
+
+func balanceBlockNoticeTap(amount: Double) -> BalanceBlockNoticeTap {
+    BalanceBlockNoticeTap(
+        tab: .balance,
+        openTopUpForm: true,
+        suggestedAmount: amountInput(amount)
+    )
+}
+
+func notificationUserInfoFlag(_ value: Any?) -> Bool {
+    if let flag = value as? Bool { return flag }
+    if let number = value as? NSNumber { return number.boolValue }
+    return false
 }
 
 func freshVkPosts(_ posts: [VkPost], lastId: Int) -> [VkPost] {
@@ -330,6 +397,8 @@ enum NotificationPoster {
     static let newsId = "vidikon.news"
     static let openTab = "open_tab"
     static let profileId = "profile_id"
+    static let openTopUp = "open_top_up"
+    static let topUpAmount = "top_up_amount"
     static let tabNews = "news"
     static let tabPayments = "payments"
     static let tabBalance = "balance"
@@ -412,6 +481,20 @@ enum NotificationPoster {
         )
     }
 
+    static func showBalanceBlock(profileId: String, amount: Double) async -> Bool {
+        let tap = balanceBlockNoticeTap(amount: amount)
+        return await show(
+            id: "vidikon.balance-block.\(profileId)",
+            title: "Услуги заблокированы",
+            body: balanceBlockNoticeText(amount: amount),
+            publicText: "Проверьте баланс лицевого счёта",
+            tab: tabBalance,
+            profileId: profileId,
+            openTopUp: tap.openTopUpForm,
+            topUpAmount: tap.suggestedAmount
+        )
+    }
+
     static func showPayment(profileId: String, contract: String?, address: String?, text: String) async -> Bool {
         let body = [text, profileLine(contract, address)].compactMap { $0 }.joined(separator: "\n")
         return await show(
@@ -450,6 +533,7 @@ enum NotificationPoster {
         let ids = [
             "vidikon.payment.\(profileId)",
             "vidikon.balance.\(profileId)",
+            "vidikon.balance-block.\(profileId)",
         ]
         let center = UNUserNotificationCenter.current()
         // Удаление абонента снимает и отложенные, и уже доставленные баннеры.
@@ -476,7 +560,9 @@ enum NotificationPoster {
         body: String,
         publicText: String,
         tab: String,
-        profileId: String?
+        profileId: String?,
+        openTopUp: Bool = false,
+        topUpAmount: String? = nil
     ) async -> Bool {
         if WipeState.isPending() { return false }
         // Общий переключатель приложения: выключили — не показываем ничего.
@@ -491,6 +577,10 @@ enum NotificationPoster {
         content.sound = .default
         var info: [String: Any] = [openTab: tab]
         if let profileId { info[Self.profileId] = profileId }
+        if openTopUp {
+            info[Self.openTopUp] = true
+            if let topUpAmount { info[Self.topUpAmount] = topUpAmount }
+        }
         content.userInfo = info
         content.threadIdentifier = tab == tabNews ? newsCategory : billingCategory
         content.categoryIdentifier = tab == tabNews ? newsCategory : billingCategory
@@ -695,12 +785,14 @@ final class NotificationEngine {
             lastNewsCheckAt: state.lastNewsCheckAt,
             lastPaymentCheckAt: 0,
             lastBalanceCheckAt: 0,
-            balanceNotifiedCycle: nil
+            balanceNotifiedCycle: nil,
+            lastBalanceBlockCheckAt: 0,
+            balanceBlockNotifiedCycle: nil
         )
         if Task.isCancelled { return }
         // Сначала кабинет: зависшая лента VK не должна съедать бюджет BG-задачи
         // до проверки баланса и платежей.
-        if preferences.balance || preferences.payments {
+        if preferences.balance || preferences.payments || decision.checkBalanceBlock {
             await syncCabinetProfiles(
                 saved: saved,
                 legacyCredentials: legacyCredentials,
@@ -850,7 +942,11 @@ final class NotificationEngine {
             && scoped.balanceNotifiedCycle != monthKey
             && (parts.day ?? 0) >= SyncSchedule.balanceCheckDay
             && TimeInterval(millis - scoped.lastBalanceCheckAt) / 1000 >= SyncSchedule.billingInterval
-        if !runPayments && !runBalance { return }
+        let runBalanceBlock = preferences.balance
+            && scoped.balanceBlockNotifiedCycle != monthKey
+            && (parts.day ?? 0) == SyncSchedule.balanceBlockCheckDay
+            && TimeInterval(millis - scoped.lastBalanceBlockCheckAt) / 1000 >= SyncSchedule.billingInterval
+        if !runPayments && !runBalance && !runBalanceBlock { return }
         let today = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 1)
         let monthStart = String(format: "%04d-%02d-01", parts.year ?? 0, parts.month ?? 0)
         let client = CabinetClient()
@@ -871,11 +967,12 @@ final class NotificationEngine {
                     guard mayTouchState(profileId: id) else { return }
                     if runPayments { scoped.lastPaymentCheckAt = millis }
                     if runBalance { scoped.lastBalanceCheckAt = millis }
+                    if runBalanceBlock { scoped.lastBalanceBlockCheckAt = millis }
                 }
             }
             return
         }
-        let dashboard = runBalance ? (try? await client.dashboard()) : nil
+        let dashboard = (runBalance || runBalanceBlock) ? (try? await client.dashboard()) : nil
         if Task.isCancelled { return }
         if let dashboard, id != legacyProfileId {
             _ = profiles.updateSnapshot(id: id, balance: dashboard.balance.balance, currency: dashboard.balance.currency)
@@ -884,6 +981,15 @@ final class NotificationEngine {
         if Task.isCancelled { return }
         let monthPayments = runBalance ? (try? await client.payments(from: monthStart, to: today))?.items : nil
         if Task.isCancelled { return }
+        if runBalanceBlock, let dashboard {
+            await considerBalanceBlockNotice(
+                profileId: id,
+                balance: dashboard.balance.balance,
+                accounts: dashboard.accounts,
+                now: now,
+                respectInterval: false
+            )
+        }
         if runBalance, let dashboard, let monthPayments {
             let parsedBalance = parseMoney(dashboard.balance.balance) != nil
             let parsedRent = !unparsedRentSkipsBalanceOnly(dashboard.accounts)
@@ -968,6 +1074,55 @@ final class NotificationEngine {
                 )
                 scoped.paymentBaselineReady = plan.observation.baselineReady || scoped.paymentBaselineReady
                 scoped.lastPaymentCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+        }
+    }
+
+    /// Проверка блокировки по балансу: фон 1-го числа и уже загруженный
+    /// дашборд при открытии кабинета. Повтор в том же месяце не шлётся.
+    func considerBalanceBlockNotice(
+        profileId: String,
+        balance: String?,
+        accounts: [ServiceAccount],
+        now: Date = Date(),
+        respectInterval: Bool = true
+    ) async {
+        if WipeState.isPending() || Task.isCancelled { return }
+        let preferences = state.preferences()
+        guard preferences.master, preferences.balance else { return }
+        guard await NotificationPoster.notificationsAllowed() else { return }
+        let scoped = NotificationStateStore(profileId: profileId)
+        let calendar = moscowCabinetCalendar()
+        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        let monthKey = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+        let millis = Int64(now.timeIntervalSince1970 * 1000)
+        if respectInterval,
+           TimeInterval(millis - scoped.lastBalanceBlockCheckAt) / 1000 < SyncSchedule.billingInterval {
+            return
+        }
+        if accounts.isEmpty { return }
+        let decision = balanceBlockNoticeDecision(
+            day: parts.day ?? 0,
+            month: parts.month ?? 0,
+            year: parts.year ?? 0,
+            balance: balance,
+            accounts: accounts,
+            notifiedCycle: scoped.balanceBlockNotifiedCycle
+        )
+        var shown = false
+        if decision.notify, let amount = decision.amount {
+            if Task.isCancelled { return }
+            shown = await NotificationPoster.showBalanceBlock(profileId: profileId, amount: amount)
+        }
+        VidikonLocks.notifications.withLock {
+            guard mayTouchState(profileId: profileId) else { return }
+            if (parts.day ?? 0) == SyncSchedule.balanceBlockCheckDay {
+                scoped.lastBalanceBlockCheckAt = Int64(Date().timeIntervalSince1970 * 1000)
+            }
+            // Цикл закрываем только после реального показа: иначе сбой баннера
+            // глушил бы уведомление до следующего месяца.
+            if shown {
+                scoped.balanceBlockNotifiedCycle = decision.cycle ?? monthKey
             }
         }
     }

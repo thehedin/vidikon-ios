@@ -362,6 +362,114 @@ func parseBalance(_ html: String) -> BalanceResponse? {
     return BalanceResponse(balance: balance, currency: currency.isEmpty ? nil : currency)
 }
 
+struct BalanceBlockParse: Equatable {
+    var blocked: Bool
+    /// Сумма, если строка кабинета сама называет недостачу. Иначе nil.
+    var statedAmount: Double?
+}
+
+func cabinetVisibleText(_ htmlOrText: String) -> String {
+    let parsed = Soup.parse(htmlOrText)?.textValue() ?? htmlOrText
+    return parsed.replacingOccurrences(of: "\u{00a0}", with: " ")
+        .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// Строка статуса на «Мои аккаунты»: «Заблокирована из-за баланса».
+/// Добровольная и административная блокировки — другие состояния кабинета.
+func isBalanceBlockedLine(_ raw: String?) -> Bool {
+    let text = cabinetVisibleText(raw ?? "").lowercased()
+    if text.isEmpty { return false }
+    if text.contains("добровольн") { return false }
+    if text.contains("административ") { return false }
+    if text.contains("заблокирована из-за баланса") { return true }
+    if text.contains("заблокирован из-за баланса") { return true }
+    if text.contains("блокировка по балансу") { return true }
+    return text.contains("заблокир") && text.contains("баланс")
+}
+
+func isVoluntaryBlockLine(_ raw: String?) -> Bool {
+    cabinetVisibleText(raw ?? "").lowercased().contains("добровольн")
+}
+
+func isAdministrativeBlockLine(_ raw: String?) -> Bool {
+    cabinetVisibleText(raw ?? "").lowercased().contains("административ")
+}
+
+/// Достаёт сумму только если строка блокировки сама её называет.
+func parseBalanceBlockAmount(from raw: String?) -> Double? {
+    guard isBalanceBlockedLine(raw) else { return nil }
+    let text = cabinetVisibleText(raw ?? "")
+    let patterns = [
+        #"(?i)пополн\w*\s+сч[её]т\s+за\s+(-?[\d\s]+(?:[.,]\d{1,2})?)"#,
+        #"(?i)пополн\w*\s+сч[её]т\s+на\s+(-?[\d\s]+(?:[.,]\d{1,2})?)"#,
+        #"(?i)необходимо\s+пополн\w*[^\d]{0,40}(-?[\d\s]+(?:[.,]\d{1,2})?)"#,
+        #"(?i)недоста[^\d]{0,40}(-?[\d\s]+(?:[.,]\d{1,2})?)"#,
+    ]
+    for pattern in patterns {
+        guard let match = text.firstGroup(pattern),
+              let value = parseMoney(match),
+              value > 0
+        else { continue }
+        return value
+    }
+    return nil
+}
+
+func parseBalanceBlock(_ htmlOrText: String) -> BalanceBlockParse {
+    BalanceBlockParse(
+        blocked: isBalanceBlockedLine(htmlOrText),
+        statedAmount: parseBalanceBlockAmount(from: htmlOrText)
+    )
+}
+
+func accountsBalanceBlocked(_ accounts: [ServiceAccount]) -> Bool {
+    accounts.contains { isBalanceBlockedLine($0.status) }
+}
+
+/// Недостача до абонплаты: аренда из кабинета минус текущий баланс.
+/// Полный тариф и сам баланс сюда не подставляются.
+func balanceResumeShortfall(balance: String?, accounts: [ServiceAccount]) -> Double? {
+    guard let current = parseMoney(balance) else { return nil }
+    let rent = accounts.compactMap { parseMoney($0.rent) }.filter { $0 > 0 }.reduce(0, +)
+    guard rent > 0 else { return nil }
+    let missing = rent - current
+    guard missing > 0.005 else { return nil }
+    return (missing * 100).rounded() / 100
+}
+
+/// Сначала сумма из строки кабинета, иначе недостача по балансу и абонплате.
+func resolvedBalanceBlockAmount(
+    line: String?,
+    balance: String?,
+    accounts: [ServiceAccount]
+) -> Double? {
+    if let stated = parseBalanceBlockAmount(from: line) { return stated }
+    for account in accounts {
+        if let stated = parseBalanceBlockAmount(from: account.status) { return stated }
+    }
+    guard accountsBalanceBlocked(accounts) || isBalanceBlockedLine(line) else { return nil }
+    return balanceResumeShortfall(balance: balance, accounts: accounts)
+}
+
+func balanceBlockAmountLabel(_ value: Double) -> String {
+    let rounded = (value * 100).rounded() / 100.0
+    if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+        return String(Int64(rounded))
+    }
+    return String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), rounded)
+        .replacingOccurrences(of: ".", with: ",")
+}
+
+func balanceBlockHomeNotice(amount: Double) -> String {
+    "Блокировка по балансу, необходимо пополнить счет на \(balanceBlockAmountLabel(amount)) рублей для возобновления услуг"
+}
+
+/// Текст уведомления 1-го числа: сумма та же, что на карточке Home.
+func balanceBlockNoticeText(amount: Double) -> String {
+    "Услуги заблокированы необходимо пополнить счёт на \(balanceBlockAmountLabel(amount)) рублей"
+}
+
 func validAgreementId(_ raw: String?) -> String? {
     guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
           !value.isEmpty, value != "0", value.allSatisfy(\.isNumber)

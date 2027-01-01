@@ -32,9 +32,16 @@ final class NotificationRouter: NSObject, UNUserNotificationCenterDelegate {
         let info = response.notification.request.content.userInfo
         let tab = info[NotificationPoster.openTab] as? String
         let profileId = info[NotificationPoster.profileId] as? String
+        let openTopUp = notificationUserInfoFlag(info[NotificationPoster.openTopUp])
+        let topUpAmount = info[NotificationPoster.topUpAmount] as? String
         let target = model
         Task { @MainActor in
-            target.enqueueNotificationOpen(tab: tab, profileId: profileId)
+            target.enqueueNotificationOpen(
+                tab: tab,
+                profileId: profileId,
+                openTopUp: openTopUp,
+                topUpAmount: topUpAmount
+            )
         }
         completionHandler()
     }
