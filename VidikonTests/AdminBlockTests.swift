@@ -59,6 +59,7 @@ final class AdminBlockTests: XCTestCase {
         XCTAssertEqual(adminBlockHomeNotice, "Учётная запись заблокирована администратором")
         XCTAssertEqual(adminBlockResumeHint, "Для возобновления услуг звоните")
         XCTAssertEqual(adminBlockPhoneNumber, "+74912709709")
+        XCTAssertEqual(adminBlockPhoneButtonLabel, "709709")
         XCTAssertEqual(adminBlockPhoneURL, "tel:+74912709709")
         XCTAssertFalse(adminBlockHomeNotice.contains("\n"))
         XCTAssertNotEqual(adminBlockHomeNotice, balanceBlockHomeNotice(amount: 335))

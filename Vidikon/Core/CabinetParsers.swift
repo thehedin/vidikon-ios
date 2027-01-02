@@ -414,6 +414,7 @@ func accountsAdministrativelyDisabled(_ accounts: [ServiceAccount]) -> Bool {
 let adminBlockHomeNotice = "Учётная запись заблокирована администратором"
 let adminBlockResumeHint = "Для возобновления услуг звоните"
 let adminBlockPhoneNumber = "+74912709709"
+let adminBlockPhoneButtonLabel = "709709"
 let adminBlockPhoneURL = "tel:+74912709709"
 
 func adminBlockHomeVisible(accounts: [ServiceAccount], snapshot: Bool = false) -> Bool {
