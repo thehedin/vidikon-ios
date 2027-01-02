@@ -392,8 +392,43 @@ func isVoluntaryBlockLine(_ raw: String?) -> Bool {
     cabinetVisibleText(raw ?? "").lowercased().contains("добровольн")
 }
 
+/// Административное отключение: кабинет пишет статус «Отключена» / «Отключено»
+/// и причину не показывает. Старые формулировки с «административ» тоже считаем
+/// этим состоянием. Блокировка из‑за баланса сюда не входит.
 func isAdministrativeBlockLine(_ raw: String?) -> Bool {
-    cabinetVisibleText(raw ?? "").lowercased().contains("административ")
+    if isBalanceBlockedLine(raw) { return false }
+    let text = cabinetVisibleText(raw ?? "")
+        .lowercased()
+        .replacingOccurrences(of: "ё", with: "е")
+    if text.isEmpty { return false }
+    if text.contains("добровольн") { return false }
+    if text.contains("административ") || text.contains("админ") { return true }
+    return text.contains("отключен")
+}
+
+func accountsAdministrativelyDisabled(_ accounts: [ServiceAccount]) -> Bool {
+    if accountsBalanceBlocked(accounts) { return false }
+    return accounts.contains { isAdministrativeBlockLine($0.status) }
+}
+
+let adminBlockHomeNotice = "Учётная запись заблокирована администратором"
+let adminBlockResumeHint = "Для возобновления услуг звоните"
+let adminBlockPhoneNumber = "+74912709709"
+let adminBlockPhoneURL = "tel:+74912709709"
+
+func adminBlockHomeVisible(accounts: [ServiceAccount], snapshot: Bool = false) -> Bool {
+    if snapshot { return false }
+    return accountsAdministrativelyDisabled(accounts)
+}
+
+/// Прогноз следующего списания скрыт и при блокировке по балансу,
+/// и при административном отключении.
+func homeChargeForecastVisible(
+    balanceBlocked: Bool,
+    adminDisabled: Bool,
+    showForecast: Bool
+) -> Bool {
+    showForecast && !balanceBlocked && !adminDisabled
 }
 
 /// Достаёт сумму только если строка блокировки сама её называет.

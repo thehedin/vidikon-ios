@@ -5,6 +5,7 @@ final class AvailableInternetTests: XCTestCase {
     private let blocked = ServiceAccount(rent: "720,00", status: "Заблокирована из-за баланса")
     private let active = ServiceAccount(rent: "720,00", status: "Активна")
     private let administrative = ServiceAccount(rent: "720,00", status: "Административная блокировка")
+    private let disabled = ServiceAccount(rent: "720,00", status: "Отключена")
     private let voluntary = ServiceAccount(rent: "720,00", status: "Добровольная блокировка")
 
     private let liveHTML = """
@@ -51,6 +52,7 @@ final class AvailableInternetTests: XCTestCase {
         XCTAssertTrue(availableInternetButtonVisible(accounts: [blocked]))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [active]))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [administrative]))
+        XCTAssertFalse(availableInternetButtonVisible(accounts: [disabled]))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [voluntary]))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [blocked], snapshot: true))
         XCTAssertFalse(availableInternetButtonVisible(accounts: []))
@@ -58,9 +60,12 @@ final class AvailableInternetTests: XCTestCase {
 
     func testAdministrativeAndVoluntaryStayHiddenEvenIfWordingMentionsBlock() {
         XCTAssertFalse(isBalanceBlockedLine(administrative.status))
+        XCTAssertFalse(isBalanceBlockedLine(disabled.status))
         XCTAssertFalse(isBalanceBlockedLine(voluntary.status))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [administrative]))
+        XCTAssertFalse(availableInternetButtonVisible(accounts: [disabled]))
         XCTAssertFalse(availableInternetButtonVisible(accounts: [voluntary]))
+        XCTAssertTrue(availableInternetButtonVisible(accounts: [blocked]))
     }
 
     func testParsesLiveDescriptionAndButtons() throws {

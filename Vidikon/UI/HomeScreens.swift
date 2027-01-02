@@ -719,6 +719,7 @@ struct BalancePage: View {
         let show = value != nil && rent > 0
         let current = value ?? 0
         let blocked = accountsBalanceBlocked(accounts)
+        let adminDisabled = adminBlockHomeVisible(accounts: accounts, snapshot: snapshot)
         let blockAmount = blocked
             ? resolvedBalanceBlockAmount(line: nil, balance: balance?.balance, accounts: accounts)
             : nil
@@ -730,7 +731,7 @@ struct BalancePage: View {
                 Text(balance?.balance ?? "—").font(.largeTitle)
                 Text(balance?.currency ?? "")
             }
-            .foregroundStyle(blocked ? Color.white : Color.primary)
+            .foregroundStyle(blocked ? Color.white : (adminDisabled ? Color.red : Color.primary))
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .background(blocked ? Color.red : VidikonPalette.card)
@@ -747,7 +748,22 @@ struct BalancePage: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-            if show && !blocked {
+            if adminDisabled {
+                Text(adminBlockHomeNotice)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                HStack(spacing: 6) {
+                    Text(adminBlockResumeHint)
+                        .lineLimit(1)
+                    Button(adminBlockPhoneNumber) { VidikonLinks.open(adminBlockPhoneURL) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            if homeChargeForecastVisible(
+                balanceBlocked: blocked,
+                adminDisabled: adminDisabled,
+                showForecast: show
+            ) {
                 Text("Следующее списание через \(daysUntilNextCharge()) \(pluralDays(daysUntilNextCharge())) на сумму \(formatRubles(rent))")
                 Text(current + 0.005 >= rent ? "Денег достаточно" : "Пополните счет на \(formatRubles(rent - current))")
             }
