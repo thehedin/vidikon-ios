@@ -755,8 +755,10 @@ struct BalancePage: View {
                 HStack(spacing: 6) {
                     Text(adminBlockResumeHint)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                     Button(adminBlockPhoneNumber) { VidikonLinks.open(adminBlockPhoneURL) }
                         .buttonStyle(.bordered)
+                        .lineLimit(1)
                 }
             }
             if homeChargeForecastVisible(

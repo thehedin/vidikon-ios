@@ -24,6 +24,7 @@ struct AvailableInternetPage: Equatable {
     var buttonLabels: [String]
     var cancelLabel: String
     var connectLabel: String
+    var gosuslugiUrl: String?
     var connectRequest: AvailableInternetCabinetRequest
     var followUpRequest: AvailableInternetCabinetRequest
 }
@@ -45,6 +46,7 @@ func availableInternetFallbackPage() -> AvailableInternetPage {
         ],
         cancelLabel: availableInternetCancelLabel,
         connectLabel: availableInternetConnectLabel,
+        gosuslugiUrl: availableInternetGosuslugiURL,
         connectRequest: availableInternetConnectRequest(),
         followUpRequest: availableInternetConnectFollowUpRequest()
     )
@@ -80,14 +82,26 @@ func parseAvailableInternetPage(_ html: String) -> AvailableInternetPage? {
         ?? availableInternetCancelLabel
     let request = parseAvailableInternetConnectRequest(html) ?? availableInternetConnectRequest()
     let followUp = parseAvailableInternetConnectFollowUp(html) ?? availableInternetConnectFollowUpRequest()
+    let gosuslugi = parseAvailableInternetGosuslugiURL(from: box) ?? availableInternetGosuslugiURL
     return AvailableInternetPage(
         descriptionParagraphs: paragraphs,
         buttonLabels: [cancel, connect],
         cancelLabel: cancel,
         connectLabel: connect,
+        gosuslugiUrl: gosuslugi,
         connectRequest: request,
         followUpRequest: followUp
     )
+}
+
+func parseAvailableInternetGosuslugiURL(from box: Element) -> String? {
+    for node in box.sel("a[href]") {
+        let href = node.attrText("href").trimmingCharacters(in: .whitespacesAndNewlines)
+        if href.localizedCaseInsensitiveContains("gosuslugi") {
+            return href
+        }
+    }
+    return nil
 }
 
 func parseAvailableInternetConnectFollowUp(_ html: String) -> AvailableInternetCabinetRequest? {

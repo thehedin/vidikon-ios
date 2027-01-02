@@ -74,6 +74,8 @@ final class AvailableInternetTests: XCTestCase {
         XCTAssertEqual(page.cancelLabel, "Отмена")
         XCTAssertEqual(page.connectLabel, "Подключить услугу")
         XCTAssertEqual(page.buttonLabels, ["Отмена", "Подключить услугу"])
+        XCTAssertEqual(page.gosuslugiUrl, availableInternetGosuslugiURL)
+        XCTAssertEqual(availableInternetFallbackPage().gosuslugiUrl, availableInternetGosuslugiURL)
         XCTAssertTrue(page.descriptionParagraphs[0].contains("социально значимые ресурсы"))
         XCTAssertTrue(page.descriptionParagraphs[1].contains("1 день"))
     }

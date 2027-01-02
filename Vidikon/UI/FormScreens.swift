@@ -275,6 +275,9 @@ struct PaymentHistoryView: View {
 
 /// Ширина колонки «Договор:» / «Период:», чтобы учётка начиналась у левой стрелки.
 private let spendingLeadingColumnWidth: CGFloat = 88
+/// Как 12.dp у Android IconButton: левый край учётки совпадает с видимой стрелкой.
+private let spendingArrowVisualInset: CGFloat = 12
+private let spendingArrowHitSize: CGFloat = 44
 
 struct SpendingView: View {
     @EnvironmentObject private var model: VidikonModel
@@ -308,6 +311,7 @@ struct SpendingView: View {
                                     width: isAccount ? nil : spendingLeadingColumnWidth,
                                     alignment: .leading
                                 )
+                                .padding(.leading, isAccount ? spendingArrowVisualInset : 0)
                             }
                             Spacer(minLength: 0)
                         }
@@ -315,29 +319,35 @@ struct SpendingView: View {
                             Text(spendingPeriodLabel)
                                 .font(.subheadline.weight(.semibold))
                                 .frame(width: spendingLeadingColumnWidth, alignment: .leading)
-                            Button {
-                                model.shiftSpendingMonth(-1)
-                            } label: {
-                                Image(systemName: "chevron.left")
-                                    .frame(width: 44, height: 44)
+                            // Стрелки стоят вокруг месяца, как на Android: правая
+                            // не уезжает к краю карточки.
+                            HStack(alignment: .center, spacing: 4) {
+                                Button {
+                                    model.shiftSpendingMonth(-1)
+                                } label: {
+                                    Image(systemName: "chevron.left")
+                                        .frame(width: spendingArrowHitSize, height: spendingArrowHitSize)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.state.spendingBusy)
+                                .accessibilityLabel("Предыдущий месяц")
+                                Text(monthName)
+                                    .font(.body)
+                                    .allowsHitTesting(false)
+                                Text(String(model.state.spendingYear))
+                                    .font(.body)
+                                    .allowsHitTesting(false)
+                                Button {
+                                    model.shiftSpendingMonth(1)
+                                } label: {
+                                    Image(systemName: "chevron.right")
+                                        .frame(width: spendingArrowHitSize, height: spendingArrowHitSize)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(model.state.spendingBusy)
+                                .accessibilityLabel("Следующий месяц")
                             }
-                            .buttonStyle(.plain)
-                            .disabled(model.state.spendingBusy)
-                            Text(monthName)
-                                .font(.body)
-                                .allowsHitTesting(false)
-                            Text(String(model.state.spendingYear))
-                                .font(.body)
-                                .allowsHitTesting(false)
                             Spacer(minLength: 0)
-                            Button {
-                                model.shiftSpendingMonth(1)
-                            } label: {
-                                Image(systemName: "chevron.right")
-                                    .frame(width: 44, height: 44)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(model.state.spendingBusy)
                         }
                         Button {
                             model.applySpending()
