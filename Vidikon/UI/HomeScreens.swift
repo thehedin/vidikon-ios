@@ -753,18 +753,10 @@ struct BalancePage: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 HStack(spacing: 6) {
-                    Text(adminBlockResumeHint)
+                    Text(adminBlockResumePrefix)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
-                    Button { VidikonLinks.open(adminBlockPhoneURL) } label: {
-                        ZStack {
-                            Text(adminBlockPhoneNumber)
-                                .hidden()
-                                .accessibilityHidden(true)
-                            Text(adminBlockPhoneButtonLabel)
-                                .multilineTextAlignment(.center)
-                        }
-                    }
+                    Button(adminBlockCallWord) { VidikonLinks.open(adminBlockPhoneURL) }
                         .buttonStyle(.bordered)
                         .lineLimit(1)
                 }

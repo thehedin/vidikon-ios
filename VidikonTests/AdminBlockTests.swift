@@ -56,12 +56,15 @@ final class AdminBlockTests: XCTestCase {
     }
 
     func testAdminHomeCopyAndPhone() {
-        XCTAssertEqual(adminBlockHomeNotice, "Учётная запись заблокирована администратором")
+        XCTAssertEqual(adminBlockHomeNotice, "Учётная запись заблокирована")
+        XCTAssertEqual(adminBlockResumePrefix, "Для возобновления услуг")
+        XCTAssertEqual(adminBlockCallWord, "звоните")
         XCTAssertEqual(adminBlockResumeHint, "Для возобновления услуг звоните")
         XCTAssertEqual(adminBlockPhoneNumber, "+74912709709")
-        XCTAssertEqual(adminBlockPhoneButtonLabel, "709709")
         XCTAssertEqual(adminBlockPhoneURL, "tel:+74912709709")
         XCTAssertFalse(adminBlockHomeNotice.contains("\n"))
+        XCTAssertFalse(adminBlockResumeHint.contains("\n"))
+        XCTAssertFalse(adminBlockHomeNotice.contains("администратором"))
         XCTAssertNotEqual(adminBlockHomeNotice, balanceBlockHomeNotice(amount: 335))
     }
 

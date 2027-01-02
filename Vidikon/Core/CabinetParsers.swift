@@ -411,10 +411,11 @@ func accountsAdministrativelyDisabled(_ accounts: [ServiceAccount]) -> Bool {
     return accounts.contains { isAdministrativeBlockLine($0.status) }
 }
 
-let adminBlockHomeNotice = "Учётная запись заблокирована администратором"
-let adminBlockResumeHint = "Для возобновления услуг звоните"
+let adminBlockHomeNotice = "Учётная запись заблокирована"
+let adminBlockResumePrefix = "Для возобновления услуг"
+let adminBlockCallWord = "звоните"
+let adminBlockResumeHint = "\(adminBlockResumePrefix) \(adminBlockCallWord)"
 let adminBlockPhoneNumber = "+74912709709"
-let adminBlockPhoneButtonLabel = "709709"
 let adminBlockPhoneURL = "tel:+74912709709"
 
 func adminBlockHomeVisible(accounts: [ServiceAccount], snapshot: Bool = false) -> Bool {
